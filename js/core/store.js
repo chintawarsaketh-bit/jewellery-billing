@@ -55,13 +55,20 @@ var Store = (function () {
       cgst: 1.5,
       sgst: 1.5,
       igst: 3,
-      defaultHsnGold: '7113',
-      defaultHsnSilver: '7113',
+      shopHsn: '7113',            // one HSN for the tax summary block; items carry a HUID instead
       gstNote: 'GST as applicable is charged on the taxable value shown above.',
       // making-charge defaults (all editable, all overridable per line)
       goldMaking: 200,            // ₹ per gram
       silverMaking: 4,            // ₹ per gram
       khamgaonMaking: 80,         // ₹ per gram — pure Khamgaon quality silver
+      // wastage
+      // true  -> making is charged on the ORIGINAL net weight
+      // false -> making is charged on the wastage-inflated weight (shop default,
+      //          matching  weight+wastage% x (rate + making) )
+      makingOnNetWeight: false,
+      // when the 24K rate is entered, every other gold purity is filled in
+      // from its own "% of 24K" (see category.pctOf24k)
+      autoDeriveGoldRates: true,
       // bill
       terms: DEFAULT_TERMS,
       bankDetails: '',
@@ -73,16 +80,23 @@ var Store = (function () {
     };
   }
 
+  /**
+   * pctOf24k drives the auto-fill: enter the 24K rate on the Rates screen and
+   * every other gold purity is worked out from its own percentage.
+   * 22K defaults to 92% — the shop's "8% less than 24K" rule, NOT the
+   * 91.6% purity ratio. Every figure here is editable in Settings.
+   */
   function defaultCategories() {
     var g = [
-      ['Gold 24K', '999', '24K'],
-      ['Gold 23K', '958', '23K'],
-      ['Gold 22K', '916', '22K'],
-      ['Gold 21K', '875', '21K'],
-      ['Gold 20K', '833', '20K'],
-      ['Gold 18K', '750', '18K'],
-      ['Gold 14K', '585', '14K'],
-      ['Gold 9K',  '375', '9K']
+      // name,       purity, short, % of 24K
+      ['Gold 24K', '999', '24K', 100],
+      ['Gold 23K', '958', '23K', 95.8],
+      ['Gold 22K', '916', '22K', 92],
+      ['Gold 21K', '875', '21K', 87.5],
+      ['Gold 20K', '833', '20K', 83.3],
+      ['Gold 18K', '750', '18K', 75],
+      ['Gold 14K', '585', '14K', 58.5],
+      ['Gold 9K',  '375', '9K',  37.5]
     ];
     var s = [
       ['Silver 999 Fine',        '999', 'FINE'],
@@ -94,9 +108,14 @@ var Store = (function () {
     ];
     var out = [], n = 0;
     g.forEach(function (r) {
+      var pure24 = r[1] === '999';
       out.push({
         id: 'cat_g_' + r[1] + '_' + (n++), metal: 'gold', name: r[0], purity: r[1],
-        short: r[2], hsn: '7113', making: 200, makingMode: 'per_gram',
+        short: r[2], making: 200, makingMode: 'per_gram',
+        pctOf24k: r[3],
+        base24k: pure24,             // this is the category whose rate is typed in
+        allowWastage: !pure24,       // no wastage on pure 24K
+        wastage: 0,                  // default % for new lines in this category
         active: true, sort: out.length
       });
     });
@@ -104,7 +123,8 @@ var Store = (function () {
       var kham = /Khamgaon/i.test(r[0]);
       out.push({
         id: 'cat_s_' + r[2].toLowerCase() + '_' + (n++), metal: 'silver', name: r[0], purity: r[1],
-        short: r[2], hsn: '7113', making: kham ? 80 : 4, makingMode: 'per_gram',
+        short: r[2], making: kham ? 80 : 4, makingMode: 'per_gram',
+        allowWastage: true, wastage: 0,
         active: true, sort: out.length, khamgaon: kham
       });
     });
@@ -144,6 +164,29 @@ var Store = (function () {
       if (!S.categories.length) {
         S.categories = defaultCategories();
         seeds.push(DB.putMany('categories', S.categories));
+      } else {
+        // upgrade categories saved by an older version of the app
+        var d = defaultCategories();
+        var byPurity = {};
+        d.forEach(function (x) { byPurity[x.metal + '|' + x.purity] = x; });
+        var changed = [];
+        S.categories.forEach(function (c) {
+          var ref = byPurity[c.metal + '|' + c.purity];
+          var touched = false;
+          if (c.pctOf24k === undefined && c.metal === 'gold') {
+            c.pctOf24k = ref ? ref.pctOf24k : 100; touched = true;
+          }
+          if (c.base24k === undefined) {
+            c.base24k = (c.metal === 'gold' && c.purity === '999'); touched = true;
+          }
+          if (c.allowWastage === undefined) {
+            c.allowWastage = !(c.metal === 'gold' && c.purity === '999'); touched = true;
+          }
+          if (c.wastage === undefined) { c.wastage = 0; touched = true; }
+          if (c.hsn !== undefined) { delete c.hsn; touched = true; }   // replaced by per-item HUID
+          if (touched) changed.push(c);
+        });
+        if (changed.length) seeds.push(DB.putMany('categories', changed));
       }
       return Promise.all(seeds);
     });
@@ -203,6 +246,36 @@ var Store = (function () {
     var i = S.rates.findIndex(function (r) { return r.id === rec.id; });
     if (i >= 0) S.rates[i] = rec; else S.rates.push(rec);
     return DB.put('rates', rec);
+  }
+
+  /** the gold category whose rate is typed in by hand (24K) */
+  function base24kCat() {
+    var cats = activeCats('gold');
+    return cats.filter(function (c) { return c.base24k; })[0]
+        || cats.filter(function (c) { return c.purity === '999'; })[0]
+        || null;
+  }
+
+  /**
+   * Enter the 24K rate and fill in every other gold purity from its own
+   * "% of 24K". 22K ships at 92% — the shop's "8% less than 24K" rule.
+   * Returns the list of {cat, rate} it worked out, so the screen can show them.
+   */
+  function deriveGoldRates(rate24k) {
+    var base = base24kCat();
+    if (!base || !rate24k) return [];
+    return activeCats('gold').map(function (c) {
+      var pct = c.pctOf24k != null ? U.num(c.pctOf24k) : (c.id === base.id ? 100 : 0);
+      if (!pct) return null;
+      return { cat: c, rate: U.r2(U.num(rate24k) * pct / 100), pct: pct, isBase: c.id === base.id };
+    }).filter(Boolean);
+  }
+
+  /** write those derived rates for a date */
+  function applyGoldRatesFrom24k(date, rate24k) {
+    var list = deriveGoldRates(rate24k);
+    return Promise.all(list.map(function (r) { return setRate(r.cat.id, date, r.rate); }))
+      .then(function () { return list; });
   }
 
   /** the rate in force on `date` = latest entry on or before that day */
@@ -286,17 +359,28 @@ var Store = (function () {
     var gross  = U.num(L.grossWt);
     var stone  = L.stoneMode && L.stoneMode !== 'none' ? U.num(L.stoneWt) : 0;
     var net    = L.stoneMode === 'excl' ? U.r3(Math.max(0, gross - stone)) : U.r3(gross);
-    var chargeWt = net;                             // weight the metal is charged on
+
+    // WASTAGE — a percentage added to the weight before pricing.
+    //   2 g + 10% wastage  ->  2.2 g chargeable
+    //   amount            =  2.2 x (rate + making)
+    // Not offered on pure 24K gold.
+    var wastagePct = U.num(L.wastage);
+    var wastageWt  = U.r3(net * wastagePct / 100);
+    var chargeWt   = U.r3(net + wastageWt);          // weight the metal is charged on
 
     var rate = U.num(L.rate);
     var metalValue = U.r2(chargeWt * rate);
+
+    // making sits on the wastage-inflated weight by default; the shop can
+    // switch it to the plain net weight in Settings
+    var makingWt = (S.settings && S.settings.makingOnNetWeight) ? net : chargeWt;
 
     var mMode = L.makingMode || 'per_gram';
     var mRate = U.num(L.makingRate);
     var making;
     if (mMode === 'percent')    making = U.r2(metalValue * mRate / 100);
     else if (mMode === 'fixed') making = U.r2(mRate);
-    else                        making = U.r2(chargeWt * mRate);   // ₹/gram — the shop default
+    else                        making = U.r2(makingWt * mRate);    // ₹/gram — the shop default
 
     // stone value: auto from stone rate when excluded, but always overridable
     var stoneValue = 0;
@@ -310,9 +394,10 @@ var Store = (function () {
     var total = U.r2(metalValue + making + stoneValue + other);
 
     return {
-      grossWt: U.r3(gross), stoneWt: U.r3(stone), netWt: net, chargeWt: chargeWt,
+      grossWt: U.r3(gross), stoneWt: U.r3(stone), netWt: net,
+      wastagePct: wastagePct, wastageWt: wastageWt, chargeWt: chargeWt,
       rate: rate, metalValue: metalValue,
-      makingMode: mMode, makingRate: mRate, making: making,
+      makingMode: mMode, makingRate: mRate, makingWt: makingWt, making: making,
       stoneValue: stoneValue, other: other,
       total: total,
       /** effective ₹/gram — the "14350 + 200 = 14550" figure */
@@ -328,11 +413,13 @@ var Store = (function () {
    */
   function calcBill(B) {
     var subtotal = 0, grossWt = 0, netWt = 0, stoneWt = 0, pieces = 0;
+    var wastageWt = 0, chargeWt = 0;
     (B.lines || []).forEach(function (L) {
       var c = calcLine(L);
       L._c = c;
       subtotal += c.total;
       grossWt += c.grossWt; netWt += c.netWt; stoneWt += c.stoneWt;
+      wastageWt += c.wastageWt; chargeWt += c.chargeWt;
       pieces += U.num(L.qty, 1);
     });
     subtotal = U.r2(subtotal);
@@ -368,7 +455,8 @@ var Store = (function () {
       beforeRound: beforeRound, roundOff: roundOff, grandTotal: grand,
       advance: advance, paid: paid,
       balance: U.r2(grand - advance - paid),
-      grossWt: U.r3(grossWt), netWt: U.r3(netWt), stoneWt: U.r3(stoneWt), pieces: pieces
+      grossWt: U.r3(grossWt), netWt: U.r3(netWt), stoneWt: U.r3(stoneWt),
+      wastageWt: U.r3(wastageWt), chargeWt: U.r3(chargeWt), pieces: pieces
     };
   }
 
@@ -382,16 +470,18 @@ var Store = (function () {
       categoryId: item.categoryId,
       metal: cat.metal || item.metal,
       purity: cat.purity || item.purity || '',
-      hsn: item.hsn || cat.hsn || '7113',
+      huid: item.huid || '',                     // blank = never printed on the bill
       qty: U.num(item.qty, 1) || 1,
       grossWt: U.num(item.grossWt),
       stoneMode: item.stoneMode || 'none',
       stoneWt: U.num(item.stoneWt),
       stoneDesc: item.stoneDesc || '',
       stonePcs: U.num(item.stonePcs),
-      stoneRate: U.num(item.stoneRate),
+      // carry the stone PRICE across, not just its weight
+      stoneRate: item.stoneRate != null && item.stoneRate !== '' ? U.num(item.stoneRate) : '',
       stoneValue: item.stoneValue != null && item.stoneValue !== '' ? U.num(item.stoneValue) : '',
       showStone: item.stoneMode === 'incl',      // included -> print it; excluded -> optional
+      wastage: item.wastage != null && item.wastage !== '' ? U.num(item.wastage) : U.num(cat.wastage),
       rate: rateOn(item.categoryId, date) || 0,
       makingMode: item.makingMode || cat.makingMode || 'per_gram',
       makingRate: item.makingRate != null && item.makingRate !== '' ? U.num(item.makingRate) : U.num(cat.making),
@@ -406,9 +496,10 @@ var Store = (function () {
     return {
       itemId: '', code: '', name: cat.name || '',
       categoryId: cat.id, metal: cat.metal, purity: cat.purity || '',
-      hsn: cat.hsn || '7113', qty: 1,
+      huid: '', qty: 1,
       grossWt: '', stoneMode: 'none', stoneWt: '', stoneDesc: '', stonePcs: '',
       stoneRate: '', stoneValue: '', showStone: false,
+      wastage: U.num(cat.wastage),
       rate: rateOn(cat.id, date) || 0,
       makingMode: cat.makingMode || 'per_gram',
       makingRate: U.num(cat.making),
@@ -494,6 +585,7 @@ var Store = (function () {
     // rates
     setRate: setRate, rateOn: rateOn, prevRate: prevRate, ratesForDate: ratesForDate,
     rateRecordOn: rateRecordOn, headline: headline, diffOf: diffOf,
+    base24kCat: base24kCat, deriveGoldRates: deriveGoldRates, applyGoldRatesFrom24k: applyGoldRatesFrom24k,
     // calc
     calcLine: calcLine, calcBill: calcBill, lineFromItem: lineFromItem, blankLine: blankLine,
     // save

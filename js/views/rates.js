@@ -17,6 +17,9 @@ var Rates = (function () {
       '<button class="btn primary" id="saveRates">Save rates</button>'
     );
 
+    var base = Store.base24kCat();
+    var base24Rate = base ? Store.rateOn(base.id, date) : 0;
+
     var rows = Store.activeCats().map(function (c) {
       var rec = Store.rateRecordOn(c.id, date);
       var setToday = rec && rec.date === date;
@@ -46,6 +49,18 @@ var Rates = (function () {
     }).join('');
 
     root.innerHTML =
+      (base ? '<div class="card card-pad" style="margin-bottom:12px;border-color:var(--gold-line);background:var(--gold-soft)">' +
+        '<div class="row">' +
+          '<div class="field" style="max-width:220px"><label class="f">Today\'s 24K gold rate ₹/g</label>' +
+            '<input type="number" step="any" inputmode="decimal" id="rate24k" value="' + (base24Rate || '') + '" placeholder="e.g. 15650"></div>' +
+          '<button class="btn gold" id="apply24k" style="margin-top:18px">Fill all gold purities →</button>' +
+          '<div class="spacer"></div>' +
+          '<div id="derivedPreview" class="hint" style="text-align:right;max-width:60%"></div>' +
+        '</div>' +
+        '<div class="hint" style="margin-top:6px">Each purity uses its own percentage of 24K — 22K is set to <b>92%</b> ' +
+          '(8% less than 24K). Change any percentage in Settings → Categories. ' +
+          'You can still overwrite a single rate in the table below before saving.</div>' +
+      '</div>' : '') +
       '<div class="card" style="margin-bottom:12px">' +
         '<div class="card-head"><h3>Rates for ' + U.dmy(date) + '</h3>' +
           '<span class="hint">Leave a rate blank to keep the previous one. Making charge is ₹ per gram.</span></div>' +
@@ -65,6 +80,25 @@ var Rates = (function () {
     U.$('#rateDate').onchange = function () { date = this.value || U.today(); App.render(); };
     U.$('#saveRates').onclick = function () { save(root); };
     U.$('#copyPrev').onclick = function () { copyPrevious(root); };
+
+    // --- 24K drives every other gold purity ---
+    var box24 = U.$('#rate24k', root);
+    if (box24) {
+      var preview = function () {
+        var v = U.num(box24.value);
+        var el = U.$('#derivedPreview', root);
+        if (!v) { el.innerHTML = 'Type the 24K rate to see the others.'; return; }
+        el.innerHTML = Store.deriveGoldRates(v).filter(function (d) { return !d.isBase; })
+          .map(function (d) { return '<b>' + U.esc(d.cat.short) + '</b> ' + U.money(d.rate, 0); })
+          .join(' &nbsp;•&nbsp; ');
+      };
+      box24.addEventListener('input', preview);
+      box24.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); fill24k(root, box24); }
+      });
+      U.$('#apply24k', root).onclick = function () { fill24k(root, box24); };
+      preview();
+    }
     U.$('#histCat', root).onchange = function () { history(root, this.value); };
     history(root, Store.activeCats()[0] && Store.activeCats()[0].id);
 
@@ -77,6 +111,25 @@ var Rates = (function () {
         if (nx) { nx.focus(); nx.select(); } else { save(root); }
       });
     });
+  }
+
+  /**
+   * Fill the gold rate boxes from the 24K figure. Nothing is written to the
+   * books until Save is pressed, so a wrong 24K entry is harmless and any
+   * single purity can still be corrected by hand first.
+   */
+  function fill24k(root, box24) {
+    var v = U.num(box24.value);
+    if (!v) { UI.toast('Enter the 24K rate first', 'bad'); return; }
+    var list = Store.deriveGoldRates(v);
+    var n = 0;
+    list.forEach(function (d) {
+      var tr = U.$('tr[data-cat="' + d.cat.id + '"]', root);
+      if (!tr) return;
+      tr.querySelector('.rt').value = d.rate;
+      n++;
+    });
+    UI.toast(n + ' gold rates filled in — check them, then press Save rates', 'ok', 3200);
   }
 
   function copyPrevious(root) {

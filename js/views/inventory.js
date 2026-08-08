@@ -29,6 +29,7 @@ var Inventory = (function () {
 
   function render(root) {
     App.actions(
+      '<button class="btn" id="invCam">📷 Scan</button>' +
       '<button class="btn" id="invTags">🏷️ Print tags</button>' +
       '<button class="btn primary" id="invAdd">+ Add item</button>'
     );
@@ -77,6 +78,16 @@ var Inventory = (function () {
     U.$('#invStatus', root).onchange = function () { fStatus = this.value; App.render(); };
     U.$('#invAdd').onclick = function () { edit(null); };
     U.$('#invTags').onclick = function () { tagDialog(list); };
+    U.$('#invCam').onclick = function () {
+      Scan.open({
+        title: 'Scan a tag to open the item',
+        onCode: function (code) {
+          var hit = Store.findItemByCode(code);
+          if (hit) { setTimeout(function () { edit(hit.id); }, 120); }
+          else UI.toast('No item with code ' + code, 'bad');
+        }
+      });
+    };
     U.$('#pickAll', root).onclick = function () { list.forEach(function (i) { picked[i.id] = true; }); App.render(); };
     U.$('#pickNone', root).onclick = function () { picked = {}; App.render(); };
 
@@ -139,7 +150,8 @@ var Inventory = (function () {
         id: U.uid('it_'), code: '', name: '', categoryId: c0.id, grossWt: '', qty: 1,
         stoneMode: 'none', stoneWt: '', stoneDesc: '', stonePcs: '', stoneRate: '', stoneValue: '',
         makingRate: U.num(c0.making), makingMode: c0.makingMode || 'per_gram',
-        hsn: c0.hsn || '7113', supplier: '', location: '', purchaseValue: '', image: '',
+        wastage: U.num(c0.wastage), huid: '',
+        supplier: '', location: '', purchaseValue: '', image: '',
         status: 'in_stock', stockDate: U.today(), createdAt: U.stamp()
       };
     }
@@ -177,13 +189,15 @@ var Inventory = (function () {
         '</fieldset>' +
         '<fieldset style="margin-top:12px"><legend>Making charge &amp; purchase</legend>' +
           '<div class="grid g4">' +
+            UI.field('Wastage %', UI.numInput('wastage', it.wastage), 'Not used on 24K gold') +
             UI.field('Making mode', UI.select('makingMode', it.makingMode || 'per_gram', [
               { value: 'per_gram', label: '₹ per gram' },
               { value: 'percent', label: '% of metal value' },
               { value: 'fixed', label: 'Fixed ₹' }
             ])) +
             UI.field('Making charge', UI.numInput('makingRate', it.makingRate)) +
-            UI.field('HSN', UI.input('hsn', it.hsn || '7113')) +
+            UI.field('HUID', UI.input('huid', it.huid || '', { cls: 'mono', placeholder: 'leave blank if none' }),
+              'Blank = HUID is not printed on the bill') +
             UI.field('Purchase value ₹', UI.numInput('purchaseValue', it.purchaseValue)) +
           '</div>' +
           '<div class="grid g4" style="margin-top:9px">' +
@@ -215,10 +229,17 @@ var Inventory = (function () {
           var c = Store.catById(this.value) || {};
           U.$('#makingRate', b).value = U.num(c.making);
           U.$('#makingMode', b).value = c.makingMode || 'per_gram';
-          U.$('#hsn', b).value = c.hsn || '7113';
+          var w = U.$('#wastage', b);
+          // 24K gold carries no wastage
+          if (c.allowWastage === false) { w.value = 0; w.disabled = true; }
+          else { w.disabled = false; if (!U.num(w.value)) w.value = U.num(c.wastage); }
           if (!U.$('#name', b).value) U.$('#name', b).value = c.name || '';
           refresh();
         });
+        (function () {
+          var c = Store.catById(U.$('#categoryId', b).value) || {};
+          if (c.allowWastage === false) { U.$('#wastage', b).value = 0; U.$('#wastage', b).disabled = true; }
+        })();
         refresh();
       }
     });
@@ -236,7 +257,12 @@ var Inventory = (function () {
     var stone = f.stoneMode !== 'none' ? U.num(f.stoneWt) : 0;
     var net = f.stoneMode === 'excl' ? U.r3(gross - stone) : U.r3(gross);
     var np = U.$('#netPreview', b);
-    if (np) np.value = U.wt3(net) + ' g' + (f.stoneMode === 'excl' && stone ? '  (gross − stone)' : '');
+    if (np) {
+      var wp = U.num(f.wastage);
+      np.value = U.wt3(net) + ' g' +
+        (f.stoneMode === 'excl' && stone ? ' (gross − stone)' : '') +
+        (wp ? '  → +' + wp + '% = ' + U.wt3(net * (1 + wp / 100)) + ' g charged' : '');
+    }
 
     var box = U.$('#tagPrev', b);
     if (box) {
@@ -268,8 +294,11 @@ var Inventory = (function () {
       image: pick.get()[0] || '',
       metal: cat.metal,
       purity: cat.purity,
+      huid: (f.huid || '').trim().toUpperCase(),
+      wastage: cat.allowWastage === false ? 0 : U.num(f.wastage),
       updatedAt: U.stamp()
     });
+    delete it.hsn;   // replaced by HUID
     if (!it.createdAt) it.createdAt = U.stamp();
     if (!it.stockDate) it.stockDate = U.today();
     if (it.status === 'sold' && !it.soldDate) it.soldDate = U.today();

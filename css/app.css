@@ -299,6 +299,24 @@ table.tbl tfoot td{font-weight:650;background:var(--panel-2)}
 .totals .grand span{font-size:13px;color:var(--muted)}
 .totals .grand b{font-size:24px;color:var(--gold);font-variant-numeric:tabular-nums}
 
+/* ---------- camera scanner ---------- */
+.scanbox{position:relative;background:#000;border-radius:var(--radius);overflow:hidden;aspect-ratio:4/3}
+.scanbox video{width:100%;height:100%;object-fit:cover;display:block}
+.scan-frame{
+  position:absolute;left:8%;right:8%;top:32%;bottom:32%;
+  border:2px solid rgba(255,255,255,.9);border-radius:8px;
+  box-shadow:0 0 0 2000px rgba(0,0,0,.35);pointer-events:none;
+}
+.scan-status{
+  position:absolute;left:0;right:0;bottom:0;padding:8px 10px;
+  background:rgba(0,0,0,.65);color:#fff;font-size:12.5px;text-align:center;
+}
+.scan-hits{max-height:110px;overflow:auto;margin-top:8px;display:grid;gap:4px}
+.scan-hit{
+  font-size:12.5px;padding:5px 8px;border-radius:6px;
+  background:var(--panel-2);border:1px solid var(--line);font-family:var(--mono);
+}
+
 /* ---------- barcode preview ---------- */
 .bc-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
 .bc-cell{border:1px solid var(--line);border-radius:var(--radius-sm);padding:9px;background:#fff;color:#000}

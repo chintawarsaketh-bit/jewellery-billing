@@ -67,16 +67,22 @@ var Print = (function () {
     var anyStone = (bill.lines || []).some(function (l) {
       return l.stoneMode && l.stoneMode !== 'none' && l.showStone !== false && U.num(l.stoneWt) > 0;
     });
+    // HUID replaces HSN on the item table. If not a single line carries one,
+    // the whole column is dropped rather than printing an empty box.
+    var anyHuid = (bill.lines || []).some(function (l) { return (l.huid || '').trim(); });
+    var anyWastage = (bill.lines || []).some(function (l) { return U.num(l.wastage) > 0; });
 
     var head = '<tr>' +
       '<th style="width:7mm">#</th>' +
       (showImg ? '<th style="width:12mm"></th>' : '') +
       '<th>Description</th>' +
-      '<th style="width:12mm">HSN</th>' +
+      (anyHuid ? '<th style="width:20mm">HUID</th>' : '') +
       '<th style="width:9mm">Pcs</th>' +
       '<th style="width:16mm">Gross<br>(g)</th>' +
       (anyStone ? '<th style="width:16mm">Stone<br>(g)</th>' : '') +
       '<th style="width:16mm">Net<br>(g)</th>' +
+      (anyWastage ? '<th style="width:14mm">Wast.<br>%</th>' : '') +
+      (anyWastage ? '<th style="width:16mm">Charged<br>(g)</th>' : '') +
       '<th style="width:19mm">Rate<br>₹/g</th>' +
       '<th style="width:21mm">Making</th>' +
       '<th style="width:24mm">Amount ₹</th>' +
@@ -105,21 +111,25 @@ var Print = (function () {
         (showImg ? '<td class="c">' + (L.image ? '<img class="it-img" src="' + L.image + '">' : '') + '</td>' : '') +
         '<td><b>' + U.esc(L.name || '') + '</b>' +
           (sub.length ? '<div class="it-sub">' + sub.join(' • ') + '</div>' : '') + '</td>' +
-        '<td class="c">' + U.esc(L.hsn || '') + '</td>' +
+        (anyHuid ? '<td class="c mono" style="font-size:8pt">' + U.esc((L.huid || '').trim() || '—') + '</td>' : '') +
         '<td class="c">' + (U.num(L.qty, 1) || 1) + '</td>' +
         '<td class="n">' + U.wt3(c.grossWt) + '</td>' +
         (anyStone ? '<td class="n">' + (c.stoneWt && L.showStone !== false ? U.wt3(c.stoneWt) : '—') + '</td>' : '') +
         '<td class="n">' + U.wt3(c.netWt) + '</td>' +
+        (anyWastage ? '<td class="n">' + (c.wastagePct ? c.wastagePct + '%' : '—') + '</td>' : '') +
+        (anyWastage ? '<td class="n">' + U.wt3(c.chargeWt) + '</td>' : '') +
         '<td class="n">' + U.money(c.rate, 2) + '</td>' +
         '<td class="n">' + mk + '<br><span style="font-size:7.5pt">₹' + U.money(c.making) + '</span></td>' +
         '<td class="n"><b>' + U.money(c.total) + '</b></td>' +
         '</tr>';
     }).join('');
 
-    var colspan = 6 + (showImg ? 1 : 0) + (anyStone ? 1 : 0);
+    // columns sitting to the left of the Net column
+    var leadCols = 4 + (showImg ? 1 : 0) + (anyHuid ? 1 : 0) + (anyStone ? 1 : 0);
     var foots = '<tr>' +
-      '<td class="c" colspan="' + colspan + '" style="text-align:right"><b>Total</b></td>' +
+      '<td class="c" colspan="' + leadCols + '" style="text-align:right"><b>Total</b></td>' +
       '<td class="n"><b>' + U.wt3(t.netWt) + '</b></td>' +
+      (anyWastage ? '<td class="n"></td><td class="n"><b>' + U.wt3(t.chargeWt) + '</b></td>' : '') +
       '<td class="n"></td><td class="n"></td>' +
       '<td class="n"><b>' + U.money(t.subtotal) + '</b></td></tr>';
 
@@ -132,14 +142,14 @@ var Print = (function () {
       gstRows = '<div class="r"><span>IGST @ ' + U.num(bill.igst) + '%</span><b>' + U.money(t.igstAmt) + '</b></div>';
     }
 
-    // HSN summary — required on a GST tax invoice
+    // HSN summary — still required on a GST tax invoice. HUID is a hallmarking
+    // id, not a tax code, so the tax block uses the shop-wide HSN from Settings.
+    // Blank that setting and this block disappears.
     var hsnMap = {};
-    (bill.lines || []).forEach(function (L) {
-      var c = L._c || Store.calcLine(L);
-      var k = L.hsn || '7113';
-      hsnMap[k] = hsnMap[k] || { taxable: 0 };
-      hsnMap[k].taxable += c.total;
-    });
+    var shopHsn = (s.shopHsn || '').trim();
+    if (shopHsn && bill.gstEnabled) {
+      hsnMap[shopHsn] = { taxable: t.subtotal };
+    }
     var hsnShare = t.subtotal ? (t.taxable / t.subtotal) : 1;
     var hsnRows = Object.keys(hsnMap).map(function (k) {
       var tv = U.r2(hsnMap[k].taxable * hsnShare);
@@ -210,8 +220,12 @@ var Print = (function () {
 
     var rows = (bill.lines || []).map(function (L, i) {
       var c = L._c || Store.calcLine(L);
-      var dim = U.wt(c.netWt) + 'g × ₹' + U.money(c.rate, 0) +
-                ' + mk ' + (c.makingMode === 'per_gram' ? '₹' + U.money(c.makingRate, 0) + '/g' : '₹' + U.money(c.making, 0));
+      var wtTxt = c.wastagePct
+        ? U.wt(c.netWt) + 'g +' + c.wastagePct + '% = ' + U.wt(c.chargeWt) + 'g'
+        : U.wt(c.netWt) + 'g';
+      var dim = wtTxt + ' × ₹' + U.money(c.rate, 0) +
+                ' + mk ' + (c.makingMode === 'per_gram' ? '₹' + U.money(c.makingRate, 0) + '/g' : '₹' + U.money(c.making, 0)) +
+                ((L.huid || '').trim() ? '<br>HUID ' + U.esc(L.huid.trim()) : '');
       var stoneTxt = '';
       if (c.stoneWt && L.showStone !== false && L.stoneMode !== 'none') {
         stoneTxt = '<div class="s-dim">stone ' + U.wt(c.stoneWt) + 'g' +

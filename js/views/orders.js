@@ -316,7 +316,8 @@ var Orders = (function () {
           var c = Store.catById(L.categoryId) || {};
           return {
             itemId: '', code: '', name: L.name || c.name || 'Item', categoryId: L.categoryId,
-            metal: c.metal, purity: c.purity, hsn: c.hsn || '7113',
+            metal: c.metal, purity: c.purity, huid: '',
+            wastage: U.num(L.wastage),
             qty: L.qty || 1, grossWt: L.grossWt,
             stoneMode: L.stoneMode || 'none', stoneWt: L.stoneWt, stoneDesc: L.stoneDesc,
             stoneRate: L.stoneRate, stoneValue: L.stoneValue,

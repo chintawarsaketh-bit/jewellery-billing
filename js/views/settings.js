@@ -102,26 +102,38 @@ var Settings = (function () {
           '<button class="btn sm primary" id="catAdd">+ Add category</button></div>' +
         '<div class="tbl-wrap"><table class="tbl"><thead><tr>' +
           '<th>Name</th><th>Metal</th><th>Purity</th><th>Tag short</th>' +
-          '<th>Making</th><th>Type</th><th>HSN</th><th>Today\'s rate</th><th>Active</th><th></th>' +
+          '<th>% of 24K</th><th>Wastage %</th><th>Making</th><th>Type</th>' +
+          '<th>Today\'s rate</th><th>Active</th><th></th>' +
         '</tr></thead><tbody>' +
         cats.map(function (c) {
+          var isGold = c.metal === 'gold';
+          var isBase = !!c.base24k;
           return '<tr data-cat="' + U.esc(c.id) + '">' +
             '<td><input data-k="name" value="' + U.esc(c.name) + '" style="min-width:150px"></td>' +
             '<td>' + UI.select('', c.metal, [{ value: 'gold', label: 'Gold' }, { value: 'silver', label: 'Silver' }])
               .replace('<select id="" name=""', '<select data-k="metal"') + '</td>' +
             '<td><input data-k="purity" value="' + U.esc(c.purity) + '" style="width:70px"></td>' +
             '<td><input data-k="short" value="' + U.esc(c.short || '') + '" style="width:70px"></td>' +
+            '<td>' + (isGold
+              ? '<input type="number" step="any" data-k="pctOf24k" value="' + U.num(c.pctOf24k) + '" style="width:80px"' +
+                (isBase ? ' readonly title="this is the rate you type in"' : '') + '>'
+              : '<span class="hint">—</span>') + '</td>' +
+            '<td>' + (c.allowWastage === false
+              ? '<span class="tag">no wastage</span>'
+              : '<input type="number" step="any" data-k="wastage" value="' + U.num(c.wastage) + '" style="width:80px">') + '</td>' +
             '<td><input type="number" step="any" data-k="making" value="' + U.num(c.making) + '" style="width:90px"></td>' +
             '<td>' + UI.select('', c.makingMode || 'per_gram', [
               { value: 'per_gram', label: '₹/g' }, { value: 'percent', label: '%' }, { value: 'fixed', label: 'Fixed' }
             ]).replace('<select id="" name=""', '<select data-k="makingMode"') + '</td>' +
-            '<td><input data-k="hsn" value="' + U.esc(c.hsn || '') + '" style="width:70px"></td>' +
             '<td class="num">' + (Store.rateOn(c.id, U.today()) ? U.money(Store.rateOn(c.id, U.today()), 2) : '<span class="tag bad">not set</span>') + '</td>' +
             '<td><input type="checkbox" data-k="active"' + (c.active !== false ? ' checked' : '') + '></td>' +
             '<td class="num"><button class="btn sm danger" data-delcat="' + U.esc(c.id) + '">✕</button></td>' +
             '</tr>';
         }).join('') + '</tbody></table></div>' +
-        '<div class="card-pad hint">Changes here save as you type. A category that has stock or bills against it cannot be deleted — switch it off instead.</div>' +
+        '<div class="card-pad hint">Changes here save as you type. <b>% of 24K</b> is what the Rates screen uses when ' +
+          'you enter the 24K rate — 22K is 92%, i.e. 8% less than 24K. <b>Wastage %</b> is the default for new items in ' +
+          'that category and can be changed on any single line. A category that has stock or bills against it cannot be ' +
+          'deleted — switch it off instead.</div>' +
       '</div>';
 
     var upd = function (e, t) {
@@ -193,9 +205,16 @@ var Settings = (function () {
           UI.field('IGST %', UI.numInput('igst', s.igst)) +
         '</div>' +
         '<div class="grid g3" style="margin-top:9px">' +
-          UI.field('HSN — gold', UI.input('defaultHsnGold', s.defaultHsnGold)) +
-          UI.field('HSN — silver', UI.input('defaultHsnSilver', s.defaultHsnSilver)) +
+          UI.field('HSN for the tax summary', UI.input('shopHsn', s.shopHsn),
+            'Items now carry a HUID instead. Leave blank to drop the tax-summary block.') +
           UI.field('GST note on bill', UI.input('gstNote', s.gstNote)) +
+          '<div class="field"><label class="f">Making charge is calculated on</label>' +
+            UI.select('makingOnNetWeight', s.makingOnNetWeight ? '1' : '', [
+              { value: '', label: 'Weight after wastage (2.2 g)' },
+              { value: '1', label: 'Original net weight (2 g)' }
+            ]) +
+            '<div class="hint">2 g + 10% wastage, rate 14,350, making 100/g → ' +
+              (s.makingOnNetWeight ? '<b>₹31,770</b>' : '<b>₹31,790</b>') + '</div></div>' +
         '</div>' +
       '</div>' +
       '<div class="card card-pad">' +
@@ -319,6 +338,8 @@ var Settings = (function () {
       if (k.charAt(0) === '_') return;
       if (s[k] !== undefined || ['shopName', 'tagline'].indexOf(k) >= 0) s[k] = f[k];
     });
+    // this one comes back from a <select> as '' or '1'
+    if (f.makingOnNetWeight !== undefined) s.makingOnNetWeight = (f.makingOnNetWeight === '1' || f.makingOnNetWeight === true);
     // counters (shown only on the Shop tab)
     [['_cBill', 'bill'], ['_cOrder', 'order'], ['_cItem', 'item'], ['_cPurchase', 'purchase']].forEach(function (p) {
       if (f[p[0]] === '' || f[p[0]] == null) return;

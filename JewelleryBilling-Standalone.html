@@ -309,6 +309,24 @@ table.tbl tfoot td{font-weight:650;background:var(--panel-2)}
 .totals .grand span{font-size:13px;color:var(--muted)}
 .totals .grand b{font-size:24px;color:var(--gold);font-variant-numeric:tabular-nums}
 
+/* ---------- camera scanner ---------- */
+.scanbox{position:relative;background:#000;border-radius:var(--radius);overflow:hidden;aspect-ratio:4/3}
+.scanbox video{width:100%;height:100%;object-fit:cover;display:block}
+.scan-frame{
+  position:absolute;left:8%;right:8%;top:32%;bottom:32%;
+  border:2px solid rgba(255,255,255,.9);border-radius:8px;
+  box-shadow:0 0 0 2000px rgba(0,0,0,.35);pointer-events:none;
+}
+.scan-status{
+  position:absolute;left:0;right:0;bottom:0;padding:8px 10px;
+  background:rgba(0,0,0,.65);color:#fff;font-size:12.5px;text-align:center;
+}
+.scan-hits{max-height:110px;overflow:auto;margin-top:8px;display:grid;gap:4px}
+.scan-hit{
+  font-size:12.5px;padding:5px 8px;border-radius:6px;
+  background:var(--panel-2);border:1px solid var(--line);font-family:var(--mono);
+}
+
 /* ---------- barcode preview ---------- */
 .bc-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
 .bc-cell{border:1px solid var(--line);border-radius:var(--radius-sm);padding:9px;background:#fff;color:#000}
@@ -510,6 +528,7 @@ body.pp-a4{}
 
 <!-- ============ PRINT AREA ============ -->
 <div id="printArea" class="print-area"></div>
+
 
 
 
@@ -1121,13 +1140,20 @@ var Store = (function () {
       cgst: 1.5,
       sgst: 1.5,
       igst: 3,
-      defaultHsnGold: '7113',
-      defaultHsnSilver: '7113',
+      shopHsn: '7113',            // one HSN for the tax summary block; items carry a HUID instead
       gstNote: 'GST as applicable is charged on the taxable value shown above.',
       // making-charge defaults (all editable, all overridable per line)
       goldMaking: 200,            // ₹ per gram
       silverMaking: 4,            // ₹ per gram
       khamgaonMaking: 80,         // ₹ per gram — pure Khamgaon quality silver
+      // wastage
+      // true  -> making is charged on the ORIGINAL net weight
+      // false -> making is charged on the wastage-inflated weight (shop default,
+      //          matching  weight+wastage% x (rate + making) )
+      makingOnNetWeight: false,
+      // when the 24K rate is entered, every other gold purity is filled in
+      // from its own "% of 24K" (see category.pctOf24k)
+      autoDeriveGoldRates: true,
       // bill
       terms: DEFAULT_TERMS,
       bankDetails: '',
@@ -1139,16 +1165,23 @@ var Store = (function () {
     };
   }
 
+  /**
+   * pctOf24k drives the auto-fill: enter the 24K rate on the Rates screen and
+   * every other gold purity is worked out from its own percentage.
+   * 22K defaults to 92% — the shop's "8% less than 24K" rule, NOT the
+   * 91.6% purity ratio. Every figure here is editable in Settings.
+   */
   function defaultCategories() {
     var g = [
-      ['Gold 24K', '999', '24K'],
-      ['Gold 23K', '958', '23K'],
-      ['Gold 22K', '916', '22K'],
-      ['Gold 21K', '875', '21K'],
-      ['Gold 20K', '833', '20K'],
-      ['Gold 18K', '750', '18K'],
-      ['Gold 14K', '585', '14K'],
-      ['Gold 9K',  '375', '9K']
+      // name,       purity, short, % of 24K
+      ['Gold 24K', '999', '24K', 100],
+      ['Gold 23K', '958', '23K', 95.8],
+      ['Gold 22K', '916', '22K', 92],
+      ['Gold 21K', '875', '21K', 87.5],
+      ['Gold 20K', '833', '20K', 83.3],
+      ['Gold 18K', '750', '18K', 75],
+      ['Gold 14K', '585', '14K', 58.5],
+      ['Gold 9K',  '375', '9K',  37.5]
     ];
     var s = [
       ['Silver 999 Fine',        '999', 'FINE'],
@@ -1160,9 +1193,14 @@ var Store = (function () {
     ];
     var out = [], n = 0;
     g.forEach(function (r) {
+      var pure24 = r[1] === '999';
       out.push({
         id: 'cat_g_' + r[1] + '_' + (n++), metal: 'gold', name: r[0], purity: r[1],
-        short: r[2], hsn: '7113', making: 200, makingMode: 'per_gram',
+        short: r[2], making: 200, makingMode: 'per_gram',
+        pctOf24k: r[3],
+        base24k: pure24,             // this is the category whose rate is typed in
+        allowWastage: !pure24,       // no wastage on pure 24K
+        wastage: 0,                  // default % for new lines in this category
         active: true, sort: out.length
       });
     });
@@ -1170,7 +1208,8 @@ var Store = (function () {
       var kham = /Khamgaon/i.test(r[0]);
       out.push({
         id: 'cat_s_' + r[2].toLowerCase() + '_' + (n++), metal: 'silver', name: r[0], purity: r[1],
-        short: r[2], hsn: '7113', making: kham ? 80 : 4, makingMode: 'per_gram',
+        short: r[2], making: kham ? 80 : 4, makingMode: 'per_gram',
+        allowWastage: true, wastage: 0,
         active: true, sort: out.length, khamgaon: kham
       });
     });
@@ -1210,6 +1249,29 @@ var Store = (function () {
       if (!S.categories.length) {
         S.categories = defaultCategories();
         seeds.push(DB.putMany('categories', S.categories));
+      } else {
+        // upgrade categories saved by an older version of the app
+        var d = defaultCategories();
+        var byPurity = {};
+        d.forEach(function (x) { byPurity[x.metal + '|' + x.purity] = x; });
+        var changed = [];
+        S.categories.forEach(function (c) {
+          var ref = byPurity[c.metal + '|' + c.purity];
+          var touched = false;
+          if (c.pctOf24k === undefined && c.metal === 'gold') {
+            c.pctOf24k = ref ? ref.pctOf24k : 100; touched = true;
+          }
+          if (c.base24k === undefined) {
+            c.base24k = (c.metal === 'gold' && c.purity === '999'); touched = true;
+          }
+          if (c.allowWastage === undefined) {
+            c.allowWastage = !(c.metal === 'gold' && c.purity === '999'); touched = true;
+          }
+          if (c.wastage === undefined) { c.wastage = 0; touched = true; }
+          if (c.hsn !== undefined) { delete c.hsn; touched = true; }   // replaced by per-item HUID
+          if (touched) changed.push(c);
+        });
+        if (changed.length) seeds.push(DB.putMany('categories', changed));
       }
       return Promise.all(seeds);
     });
@@ -1269,6 +1331,36 @@ var Store = (function () {
     var i = S.rates.findIndex(function (r) { return r.id === rec.id; });
     if (i >= 0) S.rates[i] = rec; else S.rates.push(rec);
     return DB.put('rates', rec);
+  }
+
+  /** the gold category whose rate is typed in by hand (24K) */
+  function base24kCat() {
+    var cats = activeCats('gold');
+    return cats.filter(function (c) { return c.base24k; })[0]
+        || cats.filter(function (c) { return c.purity === '999'; })[0]
+        || null;
+  }
+
+  /**
+   * Enter the 24K rate and fill in every other gold purity from its own
+   * "% of 24K". 22K ships at 92% — the shop's "8% less than 24K" rule.
+   * Returns the list of {cat, rate} it worked out, so the screen can show them.
+   */
+  function deriveGoldRates(rate24k) {
+    var base = base24kCat();
+    if (!base || !rate24k) return [];
+    return activeCats('gold').map(function (c) {
+      var pct = c.pctOf24k != null ? U.num(c.pctOf24k) : (c.id === base.id ? 100 : 0);
+      if (!pct) return null;
+      return { cat: c, rate: U.r2(U.num(rate24k) * pct / 100), pct: pct, isBase: c.id === base.id };
+    }).filter(Boolean);
+  }
+
+  /** write those derived rates for a date */
+  function applyGoldRatesFrom24k(date, rate24k) {
+    var list = deriveGoldRates(rate24k);
+    return Promise.all(list.map(function (r) { return setRate(r.cat.id, date, r.rate); }))
+      .then(function () { return list; });
   }
 
   /** the rate in force on `date` = latest entry on or before that day */
@@ -1352,17 +1444,28 @@ var Store = (function () {
     var gross  = U.num(L.grossWt);
     var stone  = L.stoneMode && L.stoneMode !== 'none' ? U.num(L.stoneWt) : 0;
     var net    = L.stoneMode === 'excl' ? U.r3(Math.max(0, gross - stone)) : U.r3(gross);
-    var chargeWt = net;                             // weight the metal is charged on
+
+    // WASTAGE — a percentage added to the weight before pricing.
+    //   2 g + 10% wastage  ->  2.2 g chargeable
+    //   amount            =  2.2 x (rate + making)
+    // Not offered on pure 24K gold.
+    var wastagePct = U.num(L.wastage);
+    var wastageWt  = U.r3(net * wastagePct / 100);
+    var chargeWt   = U.r3(net + wastageWt);          // weight the metal is charged on
 
     var rate = U.num(L.rate);
     var metalValue = U.r2(chargeWt * rate);
+
+    // making sits on the wastage-inflated weight by default; the shop can
+    // switch it to the plain net weight in Settings
+    var makingWt = (S.settings && S.settings.makingOnNetWeight) ? net : chargeWt;
 
     var mMode = L.makingMode || 'per_gram';
     var mRate = U.num(L.makingRate);
     var making;
     if (mMode === 'percent')    making = U.r2(metalValue * mRate / 100);
     else if (mMode === 'fixed') making = U.r2(mRate);
-    else                        making = U.r2(chargeWt * mRate);   // ₹/gram — the shop default
+    else                        making = U.r2(makingWt * mRate);    // ₹/gram — the shop default
 
     // stone value: auto from stone rate when excluded, but always overridable
     var stoneValue = 0;
@@ -1376,9 +1479,10 @@ var Store = (function () {
     var total = U.r2(metalValue + making + stoneValue + other);
 
     return {
-      grossWt: U.r3(gross), stoneWt: U.r3(stone), netWt: net, chargeWt: chargeWt,
+      grossWt: U.r3(gross), stoneWt: U.r3(stone), netWt: net,
+      wastagePct: wastagePct, wastageWt: wastageWt, chargeWt: chargeWt,
       rate: rate, metalValue: metalValue,
-      makingMode: mMode, makingRate: mRate, making: making,
+      makingMode: mMode, makingRate: mRate, makingWt: makingWt, making: making,
       stoneValue: stoneValue, other: other,
       total: total,
       /** effective ₹/gram — the "14350 + 200 = 14550" figure */
@@ -1394,11 +1498,13 @@ var Store = (function () {
    */
   function calcBill(B) {
     var subtotal = 0, grossWt = 0, netWt = 0, stoneWt = 0, pieces = 0;
+    var wastageWt = 0, chargeWt = 0;
     (B.lines || []).forEach(function (L) {
       var c = calcLine(L);
       L._c = c;
       subtotal += c.total;
       grossWt += c.grossWt; netWt += c.netWt; stoneWt += c.stoneWt;
+      wastageWt += c.wastageWt; chargeWt += c.chargeWt;
       pieces += U.num(L.qty, 1);
     });
     subtotal = U.r2(subtotal);
@@ -1434,7 +1540,8 @@ var Store = (function () {
       beforeRound: beforeRound, roundOff: roundOff, grandTotal: grand,
       advance: advance, paid: paid,
       balance: U.r2(grand - advance - paid),
-      grossWt: U.r3(grossWt), netWt: U.r3(netWt), stoneWt: U.r3(stoneWt), pieces: pieces
+      grossWt: U.r3(grossWt), netWt: U.r3(netWt), stoneWt: U.r3(stoneWt),
+      wastageWt: U.r3(wastageWt), chargeWt: U.r3(chargeWt), pieces: pieces
     };
   }
 
@@ -1448,16 +1555,18 @@ var Store = (function () {
       categoryId: item.categoryId,
       metal: cat.metal || item.metal,
       purity: cat.purity || item.purity || '',
-      hsn: item.hsn || cat.hsn || '7113',
+      huid: item.huid || '',                     // blank = never printed on the bill
       qty: U.num(item.qty, 1) || 1,
       grossWt: U.num(item.grossWt),
       stoneMode: item.stoneMode || 'none',
       stoneWt: U.num(item.stoneWt),
       stoneDesc: item.stoneDesc || '',
       stonePcs: U.num(item.stonePcs),
-      stoneRate: U.num(item.stoneRate),
+      // carry the stone PRICE across, not just its weight
+      stoneRate: item.stoneRate != null && item.stoneRate !== '' ? U.num(item.stoneRate) : '',
       stoneValue: item.stoneValue != null && item.stoneValue !== '' ? U.num(item.stoneValue) : '',
       showStone: item.stoneMode === 'incl',      // included -> print it; excluded -> optional
+      wastage: item.wastage != null && item.wastage !== '' ? U.num(item.wastage) : U.num(cat.wastage),
       rate: rateOn(item.categoryId, date) || 0,
       makingMode: item.makingMode || cat.makingMode || 'per_gram',
       makingRate: item.makingRate != null && item.makingRate !== '' ? U.num(item.makingRate) : U.num(cat.making),
@@ -1472,9 +1581,10 @@ var Store = (function () {
     return {
       itemId: '', code: '', name: cat.name || '',
       categoryId: cat.id, metal: cat.metal, purity: cat.purity || '',
-      hsn: cat.hsn || '7113', qty: 1,
+      huid: '', qty: 1,
       grossWt: '', stoneMode: 'none', stoneWt: '', stoneDesc: '', stonePcs: '',
       stoneRate: '', stoneValue: '', showStone: false,
+      wastage: U.num(cat.wastage),
       rate: rateOn(cat.id, date) || 0,
       makingMode: cat.makingMode || 'per_gram',
       makingRate: U.num(cat.making),
@@ -1560,6 +1670,7 @@ var Store = (function () {
     // rates
     setRate: setRate, rateOn: rateOn, prevRate: prevRate, ratesForDate: ratesForDate,
     rateRecordOn: rateRecordOn, headline: headline, diffOf: diffOf,
+    base24kCat: base24kCat, deriveGoldRates: deriveGoldRates, applyGoldRatesFrom24k: applyGoldRatesFrom24k,
     // calc
     calcLine: calcLine, calcBill: calcBill, lineFromItem: lineFromItem, blankLine: blankLine,
     // save
@@ -1813,6 +1924,230 @@ var UI = (function () {
   };
 })();
 
+/* ===== js/core/scan.js ===== */
+/* ============================================================
+   Barcode scanning.
+
+   Two ways in, both land in the same place:
+     1. A hand scanner (USB or Bluetooth) types the code and presses
+        Enter. Nothing here is needed for that - it is just a keyboard.
+     2. The phone camera, via this module.
+
+   Camera decoding uses the browser's built-in BarcodeDetector, which
+   Chrome on Android has had for years. On a browser without it (iPhone
+   Safari today) we say so plainly and fall back to typing the code.
+   ============================================================ */
+var Scan = (function () {
+  'use strict';
+
+  var stream = null, raf = null, detector = null, stopped = true;
+
+  function supported() {
+    return typeof window.BarcodeDetector !== 'undefined' &&
+           !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  }
+
+  /** formats worth looking for on a jewellery tag */
+  var FORMATS = ['code_128', 'code_39', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf', 'qr_code'];
+
+  function makeDetector() {
+    return window.BarcodeDetector.getSupportedFormats().then(function (avail) {
+      var want = FORMATS.filter(function (f) { return avail.indexOf(f) >= 0; });
+      return new window.BarcodeDetector({ formats: want.length ? want : undefined });
+    });
+  }
+
+  /**
+   * Open the camera in a modal and call onCode(text) for each scan.
+   * Return true from onCode to keep the camera open for the next tag
+   * (handy when billing several pieces), anything else closes it.
+   */
+  function open(opts) {
+    opts = opts || {};
+    var onCode = opts.onCode || function () {};
+    var keepOpen = !!opts.continuous;
+    var seen = {};        // debounce: the camera reads the same tag many times a second
+
+    if (!supported()) {
+      return fallbackTyping(opts);
+    }
+
+    var body = UI.open({
+      title: opts.title || 'Scan a tag',
+      size: 'narrow',
+      html:
+        '<div class="scanbox">' +
+          '<video id="scanVid" playsinline muted></video>' +
+          '<div class="scan-frame"></div>' +
+          '<div class="scan-status" id="scanStatus">Starting the camera…</div>' +
+        '</div>' +
+        '<div id="scanHits" class="scan-hits"></div>' +
+        '<div style="margin-top:10px">' +
+          '<label class="f">…or type the code by hand</label>' +
+          '<div class="row tight">' +
+            '<input id="scanManual" class="mono" placeholder="e.g. JW00001" style="flex:1">' +
+            '<button class="btn" id="scanManualGo">Use</button>' +
+          '</div>' +
+        '</div>',
+      buttons: [
+        { label: 'Switch camera', cls: 'ghost', close: false, act: function () { flip(); return false; } },
+        { label: 'Close', act: function () { stop(); return true; } }
+      ],
+      onOpen: function (b) {
+        var m = U.$('#scanManual', b);
+        var go = function () {
+          var v = (m.value || '').trim();
+          if (!v) return;
+          m.value = '';
+          if (onCode(v) !== true) { stop(); UI.close(); }
+        };
+        U.$('#scanManualGo', b).onclick = go;
+        m.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+        start(b, onCode, keepOpen, seen);
+      }
+    });
+    return body;
+  }
+
+  var facing = 'environment';
+  function flip() {
+    facing = (facing === 'environment') ? 'user' : 'environment';
+    var b = document.getElementById('modalBody');
+    stopCamera();
+    if (b) start(b, currentOnCode, currentKeep, currentSeen);
+  }
+
+  var currentOnCode = null, currentKeep = false, currentSeen = null;
+
+  function start(b, onCode, keepOpen, seen) {
+    currentOnCode = onCode; currentKeep = keepOpen; currentSeen = seen;
+    stopped = false;
+    var vid = U.$('#scanVid', b);
+    var status = U.$('#scanStatus', b);
+    var hits = U.$('#scanHits', b);
+
+    navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    }).then(function (s) {
+      stream = s;
+      vid.srcObject = s;
+      return vid.play();
+    }).then(function () {
+      status.textContent = 'Point the camera at the barcode on the tag';
+      return makeDetector();
+    }).then(function (d) {
+      detector = d;
+      loop(vid, status, hits, onCode, keepOpen, seen);
+    }).catch(function (err) {
+      var msg = 'Could not open the camera.';
+      if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
+        msg = 'Camera permission was refused. Allow it in the browser address bar, then try again.';
+      } else if (err && err.name === 'NotFoundError') {
+        msg = 'No camera found on this device.';
+      }
+      status.innerHTML = '<span style="color:var(--bad)">' + U.esc(msg) + '</span>';
+    });
+  }
+
+  function loop(vid, status, hits, onCode, keepOpen, seen) {
+    if (stopped) return;
+    var tick = function () {
+      if (stopped) return;
+      if (!detector || vid.readyState < 2) { raf = requestAnimationFrame(tick); return; }
+      detector.detect(vid).then(function (codes) {
+        if (stopped) return;
+        if (codes && codes.length) {
+          var raw = String(codes[0].rawValue || '').trim();
+          var now = Date.now();
+          if (raw && (!seen[raw] || now - seen[raw] > 2500)) {
+            seen[raw] = now;
+            beep();
+            var known = Store.findItemByCode(raw);
+            status.innerHTML = known
+              ? '<span style="color:var(--ok)">✓ ' + U.esc(raw) + ' — ' + U.esc(known.name) + '</span>'
+              : '<span style="color:var(--warn)">' + U.esc(raw) + ' — not in stock</span>';
+            if (hits) {
+              hits.insertAdjacentHTML('afterbegin',
+                '<div class="scan-hit">' + (known ? '✓ ' : '? ') + U.esc(raw) +
+                (known ? ' — ' + U.esc(known.name) : '') + '</div>');
+            }
+            var keep = onCode(raw);
+            if (keep !== true || !keepOpen) { stop(); UI.close(); return; }
+          }
+        }
+        raf = requestAnimationFrame(tick);
+      }).catch(function () {
+        raf = requestAnimationFrame(tick);
+      });
+    };
+    tick();
+  }
+
+  /** short click so the counter knows a tag registered without looking */
+  function beep() {
+    try {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      var ctx = new Ctx();
+      var o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'square'; o.frequency.value = 1750;
+      g.gain.value = 0.05;
+      o.connect(g); g.connect(ctx.destination);
+      o.start();
+      setTimeout(function () { o.stop(); ctx.close(); }, 70);
+    } catch (e) { }
+    if (navigator.vibrate) { try { navigator.vibrate(40); } catch (e) { } }
+  }
+
+  function stopCamera() {
+    if (raf) { cancelAnimationFrame(raf); raf = null; }
+    if (stream) {
+      try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { }
+      stream = null;
+    }
+  }
+  function stop() { stopped = true; stopCamera(); detector = null; }
+
+  /** browsers with no BarcodeDetector (iPhone Safari) still get a usable box */
+  function fallbackTyping(opts) {
+    var onCode = opts.onCode || function () { };
+    return UI.open({
+      title: opts.title || 'Enter the tag code',
+      size: 'narrow',
+      html:
+        '<div class="hint" style="margin-bottom:10px">' +
+          'This browser cannot decode barcodes with the camera. ' +
+          '<b>Chrome on Android</b> can — or use a hand scanner, which works everywhere. ' +
+          'For now, type the code printed under the barcode.' +
+        '</div>' +
+        '<label class="f">Tag code</label>' +
+        '<input id="scanManual" class="mono" data-focus placeholder="e.g. JW00001">',
+      buttons: [
+        { label: 'Cancel' },
+        { label: 'Use code', cls: 'primary', act: function (b) {
+            var v = (U.$('#scanManual', b).value || '').trim();
+            if (!v) return false;
+            onCode(v);
+            return true;
+          } }
+      ],
+      onOpen: function (b) {
+        U.$('#scanManual', b).addEventListener('keydown', function (e) {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          var v = (this.value || '').trim();
+          if (!v) return;
+          onCode(v);
+          UI.close();
+        });
+      }
+    });
+  }
+
+  return { open: open, stop: stop, supported: supported };
+})();
+
 /* ===== js/core/print.js ===== */
 /* ============================================================
    Everything that comes out of a printer:
@@ -1883,16 +2218,22 @@ var Print = (function () {
     var anyStone = (bill.lines || []).some(function (l) {
       return l.stoneMode && l.stoneMode !== 'none' && l.showStone !== false && U.num(l.stoneWt) > 0;
     });
+    // HUID replaces HSN on the item table. If not a single line carries one,
+    // the whole column is dropped rather than printing an empty box.
+    var anyHuid = (bill.lines || []).some(function (l) { return (l.huid || '').trim(); });
+    var anyWastage = (bill.lines || []).some(function (l) { return U.num(l.wastage) > 0; });
 
     var head = '<tr>' +
       '<th style="width:7mm">#</th>' +
       (showImg ? '<th style="width:12mm"></th>' : '') +
       '<th>Description</th>' +
-      '<th style="width:12mm">HSN</th>' +
+      (anyHuid ? '<th style="width:20mm">HUID</th>' : '') +
       '<th style="width:9mm">Pcs</th>' +
       '<th style="width:16mm">Gross<br>(g)</th>' +
       (anyStone ? '<th style="width:16mm">Stone<br>(g)</th>' : '') +
       '<th style="width:16mm">Net<br>(g)</th>' +
+      (anyWastage ? '<th style="width:14mm">Wast.<br>%</th>' : '') +
+      (anyWastage ? '<th style="width:16mm">Charged<br>(g)</th>' : '') +
       '<th style="width:19mm">Rate<br>₹/g</th>' +
       '<th style="width:21mm">Making</th>' +
       '<th style="width:24mm">Amount ₹</th>' +
@@ -1921,21 +2262,25 @@ var Print = (function () {
         (showImg ? '<td class="c">' + (L.image ? '<img class="it-img" src="' + L.image + '">' : '') + '</td>' : '') +
         '<td><b>' + U.esc(L.name || '') + '</b>' +
           (sub.length ? '<div class="it-sub">' + sub.join(' • ') + '</div>' : '') + '</td>' +
-        '<td class="c">' + U.esc(L.hsn || '') + '</td>' +
+        (anyHuid ? '<td class="c mono" style="font-size:8pt">' + U.esc((L.huid || '').trim() || '—') + '</td>' : '') +
         '<td class="c">' + (U.num(L.qty, 1) || 1) + '</td>' +
         '<td class="n">' + U.wt3(c.grossWt) + '</td>' +
         (anyStone ? '<td class="n">' + (c.stoneWt && L.showStone !== false ? U.wt3(c.stoneWt) : '—') + '</td>' : '') +
         '<td class="n">' + U.wt3(c.netWt) + '</td>' +
+        (anyWastage ? '<td class="n">' + (c.wastagePct ? c.wastagePct + '%' : '—') + '</td>' : '') +
+        (anyWastage ? '<td class="n">' + U.wt3(c.chargeWt) + '</td>' : '') +
         '<td class="n">' + U.money(c.rate, 2) + '</td>' +
         '<td class="n">' + mk + '<br><span style="font-size:7.5pt">₹' + U.money(c.making) + '</span></td>' +
         '<td class="n"><b>' + U.money(c.total) + '</b></td>' +
         '</tr>';
     }).join('');
 
-    var colspan = 6 + (showImg ? 1 : 0) + (anyStone ? 1 : 0);
+    // columns sitting to the left of the Net column
+    var leadCols = 4 + (showImg ? 1 : 0) + (anyHuid ? 1 : 0) + (anyStone ? 1 : 0);
     var foots = '<tr>' +
-      '<td class="c" colspan="' + colspan + '" style="text-align:right"><b>Total</b></td>' +
+      '<td class="c" colspan="' + leadCols + '" style="text-align:right"><b>Total</b></td>' +
       '<td class="n"><b>' + U.wt3(t.netWt) + '</b></td>' +
+      (anyWastage ? '<td class="n"></td><td class="n"><b>' + U.wt3(t.chargeWt) + '</b></td>' : '') +
       '<td class="n"></td><td class="n"></td>' +
       '<td class="n"><b>' + U.money(t.subtotal) + '</b></td></tr>';
 
@@ -1948,14 +2293,14 @@ var Print = (function () {
       gstRows = '<div class="r"><span>IGST @ ' + U.num(bill.igst) + '%</span><b>' + U.money(t.igstAmt) + '</b></div>';
     }
 
-    // HSN summary — required on a GST tax invoice
+    // HSN summary — still required on a GST tax invoice. HUID is a hallmarking
+    // id, not a tax code, so the tax block uses the shop-wide HSN from Settings.
+    // Blank that setting and this block disappears.
     var hsnMap = {};
-    (bill.lines || []).forEach(function (L) {
-      var c = L._c || Store.calcLine(L);
-      var k = L.hsn || '7113';
-      hsnMap[k] = hsnMap[k] || { taxable: 0 };
-      hsnMap[k].taxable += c.total;
-    });
+    var shopHsn = (s.shopHsn || '').trim();
+    if (shopHsn && bill.gstEnabled) {
+      hsnMap[shopHsn] = { taxable: t.subtotal };
+    }
     var hsnShare = t.subtotal ? (t.taxable / t.subtotal) : 1;
     var hsnRows = Object.keys(hsnMap).map(function (k) {
       var tv = U.r2(hsnMap[k].taxable * hsnShare);
@@ -2026,8 +2371,12 @@ var Print = (function () {
 
     var rows = (bill.lines || []).map(function (L, i) {
       var c = L._c || Store.calcLine(L);
-      var dim = U.wt(c.netWt) + 'g × ₹' + U.money(c.rate, 0) +
-                ' + mk ' + (c.makingMode === 'per_gram' ? '₹' + U.money(c.makingRate, 0) + '/g' : '₹' + U.money(c.making, 0));
+      var wtTxt = c.wastagePct
+        ? U.wt(c.netWt) + 'g +' + c.wastagePct + '% = ' + U.wt(c.chargeWt) + 'g'
+        : U.wt(c.netWt) + 'g';
+      var dim = wtTxt + ' × ₹' + U.money(c.rate, 0) +
+                ' + mk ' + (c.makingMode === 'per_gram' ? '₹' + U.money(c.makingRate, 0) + '/g' : '₹' + U.money(c.making, 0)) +
+                ((L.huid || '').trim() ? '<br>HUID ' + U.esc(L.huid.trim()) : '');
       var stoneTxt = '';
       if (c.stoneWt && L.showStone !== false && L.stoneMode !== 'none') {
         stoneTxt = '<div class="s-dim">stone ' + U.wt(c.stoneWt) + 'g' +
@@ -2396,6 +2745,9 @@ var Rates = (function () {
       '<button class="btn primary" id="saveRates">Save rates</button>'
     );
 
+    var base = Store.base24kCat();
+    var base24Rate = base ? Store.rateOn(base.id, date) : 0;
+
     var rows = Store.activeCats().map(function (c) {
       var rec = Store.rateRecordOn(c.id, date);
       var setToday = rec && rec.date === date;
@@ -2425,6 +2777,18 @@ var Rates = (function () {
     }).join('');
 
     root.innerHTML =
+      (base ? '<div class="card card-pad" style="margin-bottom:12px;border-color:var(--gold-line);background:var(--gold-soft)">' +
+        '<div class="row">' +
+          '<div class="field" style="max-width:220px"><label class="f">Today\'s 24K gold rate ₹/g</label>' +
+            '<input type="number" step="any" inputmode="decimal" id="rate24k" value="' + (base24Rate || '') + '" placeholder="e.g. 15650"></div>' +
+          '<button class="btn gold" id="apply24k" style="margin-top:18px">Fill all gold purities →</button>' +
+          '<div class="spacer"></div>' +
+          '<div id="derivedPreview" class="hint" style="text-align:right;max-width:60%"></div>' +
+        '</div>' +
+        '<div class="hint" style="margin-top:6px">Each purity uses its own percentage of 24K — 22K is set to <b>92%</b> ' +
+          '(8% less than 24K). Change any percentage in Settings → Categories. ' +
+          'You can still overwrite a single rate in the table below before saving.</div>' +
+      '</div>' : '') +
       '<div class="card" style="margin-bottom:12px">' +
         '<div class="card-head"><h3>Rates for ' + U.dmy(date) + '</h3>' +
           '<span class="hint">Leave a rate blank to keep the previous one. Making charge is ₹ per gram.</span></div>' +
@@ -2444,6 +2808,25 @@ var Rates = (function () {
     U.$('#rateDate').onchange = function () { date = this.value || U.today(); App.render(); };
     U.$('#saveRates').onclick = function () { save(root); };
     U.$('#copyPrev').onclick = function () { copyPrevious(root); };
+
+    // --- 24K drives every other gold purity ---
+    var box24 = U.$('#rate24k', root);
+    if (box24) {
+      var preview = function () {
+        var v = U.num(box24.value);
+        var el = U.$('#derivedPreview', root);
+        if (!v) { el.innerHTML = 'Type the 24K rate to see the others.'; return; }
+        el.innerHTML = Store.deriveGoldRates(v).filter(function (d) { return !d.isBase; })
+          .map(function (d) { return '<b>' + U.esc(d.cat.short) + '</b> ' + U.money(d.rate, 0); })
+          .join(' &nbsp;•&nbsp; ');
+      };
+      box24.addEventListener('input', preview);
+      box24.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); fill24k(root, box24); }
+      });
+      U.$('#apply24k', root).onclick = function () { fill24k(root, box24); };
+      preview();
+    }
     U.$('#histCat', root).onchange = function () { history(root, this.value); };
     history(root, Store.activeCats()[0] && Store.activeCats()[0].id);
 
@@ -2456,6 +2839,25 @@ var Rates = (function () {
         if (nx) { nx.focus(); nx.select(); } else { save(root); }
       });
     });
+  }
+
+  /**
+   * Fill the gold rate boxes from the 24K figure. Nothing is written to the
+   * books until Save is pressed, so a wrong 24K entry is harmless and any
+   * single purity can still be corrected by hand first.
+   */
+  function fill24k(root, box24) {
+    var v = U.num(box24.value);
+    if (!v) { UI.toast('Enter the 24K rate first', 'bad'); return; }
+    var list = Store.deriveGoldRates(v);
+    var n = 0;
+    list.forEach(function (d) {
+      var tr = U.$('tr[data-cat="' + d.cat.id + '"]', root);
+      if (!tr) return;
+      tr.querySelector('.rt').value = d.rate;
+      n++;
+    });
+    UI.toast(n + ' gold rates filled in — check them, then press Save rates', 'ok', 3200);
   }
 
   function copyPrevious(root) {
@@ -2547,6 +2949,7 @@ var Inventory = (function () {
 
   function render(root) {
     App.actions(
+      '<button class="btn" id="invCam">📷 Scan</button>' +
       '<button class="btn" id="invTags">🏷️ Print tags</button>' +
       '<button class="btn primary" id="invAdd">+ Add item</button>'
     );
@@ -2595,6 +2998,16 @@ var Inventory = (function () {
     U.$('#invStatus', root).onchange = function () { fStatus = this.value; App.render(); };
     U.$('#invAdd').onclick = function () { edit(null); };
     U.$('#invTags').onclick = function () { tagDialog(list); };
+    U.$('#invCam').onclick = function () {
+      Scan.open({
+        title: 'Scan a tag to open the item',
+        onCode: function (code) {
+          var hit = Store.findItemByCode(code);
+          if (hit) { setTimeout(function () { edit(hit.id); }, 120); }
+          else UI.toast('No item with code ' + code, 'bad');
+        }
+      });
+    };
     U.$('#pickAll', root).onclick = function () { list.forEach(function (i) { picked[i.id] = true; }); App.render(); };
     U.$('#pickNone', root).onclick = function () { picked = {}; App.render(); };
 
@@ -2657,7 +3070,8 @@ var Inventory = (function () {
         id: U.uid('it_'), code: '', name: '', categoryId: c0.id, grossWt: '', qty: 1,
         stoneMode: 'none', stoneWt: '', stoneDesc: '', stonePcs: '', stoneRate: '', stoneValue: '',
         makingRate: U.num(c0.making), makingMode: c0.makingMode || 'per_gram',
-        hsn: c0.hsn || '7113', supplier: '', location: '', purchaseValue: '', image: '',
+        wastage: U.num(c0.wastage), huid: '',
+        supplier: '', location: '', purchaseValue: '', image: '',
         status: 'in_stock', stockDate: U.today(), createdAt: U.stamp()
       };
     }
@@ -2695,13 +3109,15 @@ var Inventory = (function () {
         '</fieldset>' +
         '<fieldset style="margin-top:12px"><legend>Making charge &amp; purchase</legend>' +
           '<div class="grid g4">' +
+            UI.field('Wastage %', UI.numInput('wastage', it.wastage), 'Not used on 24K gold') +
             UI.field('Making mode', UI.select('makingMode', it.makingMode || 'per_gram', [
               { value: 'per_gram', label: '₹ per gram' },
               { value: 'percent', label: '% of metal value' },
               { value: 'fixed', label: 'Fixed ₹' }
             ])) +
             UI.field('Making charge', UI.numInput('makingRate', it.makingRate)) +
-            UI.field('HSN', UI.input('hsn', it.hsn || '7113')) +
+            UI.field('HUID', UI.input('huid', it.huid || '', { cls: 'mono', placeholder: 'leave blank if none' }),
+              'Blank = HUID is not printed on the bill') +
             UI.field('Purchase value ₹', UI.numInput('purchaseValue', it.purchaseValue)) +
           '</div>' +
           '<div class="grid g4" style="margin-top:9px">' +
@@ -2733,10 +3149,17 @@ var Inventory = (function () {
           var c = Store.catById(this.value) || {};
           U.$('#makingRate', b).value = U.num(c.making);
           U.$('#makingMode', b).value = c.makingMode || 'per_gram';
-          U.$('#hsn', b).value = c.hsn || '7113';
+          var w = U.$('#wastage', b);
+          // 24K gold carries no wastage
+          if (c.allowWastage === false) { w.value = 0; w.disabled = true; }
+          else { w.disabled = false; if (!U.num(w.value)) w.value = U.num(c.wastage); }
           if (!U.$('#name', b).value) U.$('#name', b).value = c.name || '';
           refresh();
         });
+        (function () {
+          var c = Store.catById(U.$('#categoryId', b).value) || {};
+          if (c.allowWastage === false) { U.$('#wastage', b).value = 0; U.$('#wastage', b).disabled = true; }
+        })();
         refresh();
       }
     });
@@ -2754,7 +3177,12 @@ var Inventory = (function () {
     var stone = f.stoneMode !== 'none' ? U.num(f.stoneWt) : 0;
     var net = f.stoneMode === 'excl' ? U.r3(gross - stone) : U.r3(gross);
     var np = U.$('#netPreview', b);
-    if (np) np.value = U.wt3(net) + ' g' + (f.stoneMode === 'excl' && stone ? '  (gross − stone)' : '');
+    if (np) {
+      var wp = U.num(f.wastage);
+      np.value = U.wt3(net) + ' g' +
+        (f.stoneMode === 'excl' && stone ? ' (gross − stone)' : '') +
+        (wp ? '  → +' + wp + '% = ' + U.wt3(net * (1 + wp / 100)) + ' g charged' : '');
+    }
 
     var box = U.$('#tagPrev', b);
     if (box) {
@@ -2786,8 +3214,11 @@ var Inventory = (function () {
       image: pick.get()[0] || '',
       metal: cat.metal,
       purity: cat.purity,
+      huid: (f.huid || '').trim().toUpperCase(),
+      wastage: cat.allowWastage === false ? 0 : U.num(f.wastage),
       updatedAt: U.stamp()
     });
+    delete it.hsn;   // replaced by HUID
     if (!it.createdAt) it.createdAt = U.stamp();
     if (!it.stockDate) it.stockDate = U.today();
     if (it.status === 'sold' && !it.soldDate) it.soldDate = U.today();
@@ -2892,15 +3323,20 @@ var Purchase = (function () {
   'use strict';
 
   var from = U.monthStart(U.today()), to = U.today();
+  var tab = 'list';        // 'list' | 'folders'
+  var openFolder = '';     // supplier name being viewed
+  var folderQ = '';
 
   function render(root) {
     App.actions('<button class="btn primary" id="purAdd">+ New purchase</button>');
+    if (tab === 'folders') return folders(root);
 
     var list = Store.purchasesOn(from, to).sort(function (a, b) { return b.date.localeCompare(a.date); });
     var tw = list.reduce(function (a, p) { return a + U.num(p.netWt); }, 0);
     var ta = list.reduce(function (a, p) { return a + U.num(p.total); }, 0);
 
     root.innerHTML =
+      tabs() +
       '<div class="card card-pad" style="margin-bottom:12px"><div class="row">' +
         '<div class="field"><label class="f">From</label><input type="date" id="pFrom" value="' + from + '"></div>' +
         '<div class="field"><label class="f">To</label><input type="date" id="pTo" value="' + to + '"></div>' +
@@ -2914,7 +3350,8 @@ var Purchase = (function () {
           '<th class="num">Amount</th><th></th></tr></thead><tbody>' +
           list.map(function (p) {
             return '<tr><td><b>' + U.esc(p.no) + '</b><div class="hint">' + U.esc(p.invoiceNo || '') + '</div></td>' +
-              '<td>' + U.dmy(p.date) + '</td><td>' + U.esc(p.supplier || '—') + '</td>' +
+              '<td>' + U.dmy(p.date) + '</td>' +
+              '<td>' + (p.supplier ? '<a href="#" data-folder="' + U.esc(p.supplier) + '">' + U.esc(p.supplier) + '</a>' : '—') + '</td>' +
               '<td class="num">' + (p.lines || []).length + '</td>' +
               '<td class="num">' + U.wt(p.grossWt) + '</td>' +
               '<td class="num"><b>' + U.wt(p.netWt) + '</b></td>' +
@@ -2924,20 +3361,158 @@ var Purchase = (function () {
         : '<div class="empty">No purchases in this period.</div>') +
       '</div></div>';
 
+    wire(root);
     U.$('#pFrom', root).onchange = function () { from = this.value; App.render(); };
     U.$('#pTo', root).onchange = function () { to = this.value; App.render(); };
-    U.$('#purAdd').onclick = function () { edit(null); };
+  }
+
+  function tabs() {
+    return '<div class="card card-pad" style="margin-bottom:12px"><div class="seg" id="purTabs">' +
+      '<button data-t="list"' + (tab === 'list' ? ' class="on"' : '') + '>All purchases</button>' +
+      '<button data-t="folders"' + (tab === 'folders' ? ' class="on"' : '') + '>By supplier</button>' +
+      '</div></div>';
+  }
+
+  function wire(root) {
+    var add = U.$('#purAdd'); if (add) add.onclick = function () { edit(null); };
+    U.on(root, 'click', '#purTabs button', function (e, t) {
+      tab = t.dataset.t; openFolder = ''; App.render();
+    });
     U.on(root, 'click', '[data-open]', function (e, t) { edit(t.dataset.open); });
+    U.on(root, 'click', '[data-folder]', function (e, t) {
+      e.preventDefault();
+      tab = 'folders'; openFolder = t.dataset.folder; App.render();
+    });
+  }
+
+  /**
+   * Supplier folders. Every purchase ever made from a person is kept together
+   * under their name, with a running total — search "Nimesh" and you get
+   * everything bought from Nimesh since the very first entry.
+   */
+  function folders(root) {
+    if (openFolder) return oneFolder(root, openFolder);
+
+    var all = suppliers();
+    var q = folderQ.trim().toLowerCase();
+    var list = q ? all.filter(function (s) { return s.name.toLowerCase().indexOf(q) >= 0; }) : all;
+
+    root.innerHTML = tabs() +
+      '<div class="card card-pad" style="margin-bottom:12px"><div class="row">' +
+        '<div class="searchbar"><input id="folQ" placeholder="Search a supplier by name…" value="' + U.esc(folderQ) + '"></div>' +
+        '<span class="spacer"></span><span class="hint">' + all.length + ' suppliers</span>' +
+      '</div></div>' +
+      '<div class="card"><div class="tbl-wrap">' +
+        (list.length ? '<table class="tbl"><thead><tr><th>Supplier</th><th class="num">Purchases</th>' +
+          '<th class="num">Items</th><th class="num">Total net wt</th><th class="num">Total value</th>' +
+          '<th>Last purchase</th><th></th></tr></thead><tbody>' +
+          list.map(function (s) {
+            return '<tr style="cursor:pointer" data-folder="' + U.esc(s.name) + '">' +
+              '<td><b>' + U.esc(s.name) + '</b></td>' +
+              '<td class="num">' + s.count + '</td>' +
+              '<td class="num">' + s.items + '</td>' +
+              '<td class="num">' + U.wt(s.net) + ' g</td>' +
+              '<td class="num"><b>' + U.rs(s.total, 0) + '</b></td>' +
+              '<td>' + U.dmy(s.last) + '</td>' +
+              '<td class="num"><button class="btn sm" data-folder="' + U.esc(s.name) + '">Open</button></td></tr>';
+          }).join('') + '</tbody></table>'
+        : '<div class="empty">' + (q ? 'No supplier matches “' + U.esc(folderQ) + '”.' : 'No suppliers yet — add a purchase and type a supplier name.') + '</div>') +
+      '</div></div>';
+
+    wire(root);
+    var qe = U.$('#folQ', root);
+    qe.oninput = U.debounce(function () { folderQ = qe.value; App.render(); }, 220);
+  }
+
+  /** one supplier's complete history — every purchase and every item */
+  function oneFolder(root, name) {
+    var list = purchasesOf(name);
+    var tot = list.reduce(function (a, p) {
+      a.gross += U.num(p.grossWt); a.net += U.num(p.netWt); a.amt += U.num(p.total);
+      a.items += (p.lines || []).length;
+      return a;
+    }, { gross: 0, net: 0, amt: 0, items: 0 });
+
+    var stock = Store.S.items.filter(function (i) {
+      return (i.supplier || '').trim().toLowerCase() === name.trim().toLowerCase();
+    });
+    var live = stock.filter(function (i) { return i.status !== 'sold'; });
+
+    root.innerHTML = tabs() +
+      '<div class="card card-pad" style="margin-bottom:12px">' +
+        '<div class="row"><button class="btn sm" id="folBack">← All suppliers</button>' +
+          '<h3 style="font-size:16px;margin-left:6px">' + U.esc(name) + '</h3>' +
+          '<span class="spacer"></span>' +
+          '<button class="btn sm" id="folCsv">⬇ CSV</button>' +
+          '<button class="btn sm primary" id="folNew">+ Purchase from ' + U.esc(name) + '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="grid g4" style="margin-bottom:12px">' +
+        '<div class="stat"><div class="lbl">Total purchased</div><div class="val">' + U.rs(tot.amt, 0) + '</div>' +
+          '<div class="sub">' + list.length + ' entries since ' + (list.length ? U.dmy(list[list.length - 1].date) : '—') + '</div></div>' +
+        '<div class="stat"><div class="lbl">Net weight</div><div class="val">' + U.wt(tot.net) + ' g</div>' +
+          '<div class="sub">gross ' + U.wt(tot.gross) + ' g</div></div>' +
+        '<div class="stat"><div class="lbl">Items received</div><div class="val">' + tot.items + '</div>' +
+          '<div class="sub">' + live.length + ' still in stock</div></div>' +
+        '<div class="stat"><div class="lbl">Average per entry</div><div class="val">' +
+          U.rs(list.length ? tot.amt / list.length : 0, 0) + '</div></div>' +
+      '</div>' +
+      '<div class="card" style="margin-bottom:12px"><div class="card-head"><h3>Every purchase from ' + U.esc(name) + '</h3></div>' +
+        '<div class="tbl-wrap">' +
+        (list.length ? '<table class="tbl"><thead><tr><th>No.</th><th>Date</th><th>Their bill no.</th>' +
+          '<th class="num">Items</th><th class="num">Net wt</th><th class="num">Amount</th><th></th></tr></thead><tbody>' +
+          list.map(function (p) {
+            return '<tr><td><b>' + U.esc(p.no) + '</b></td><td>' + U.dmy(p.date) + '</td>' +
+              '<td>' + U.esc(p.invoiceNo || '—') + '</td>' +
+              '<td class="num">' + (p.lines || []).length + '</td>' +
+              '<td class="num">' + U.wt(p.netWt) + '</td>' +
+              '<td class="num"><b>' + U.rs(p.total, 0) + '</b></td>' +
+              '<td class="num"><button class="btn sm" data-open="' + U.esc(p.id) + '">Open</button></td></tr>';
+          }).join('') +
+          '</tbody><tfoot><tr><td colspan="4">Total</td>' +
+          '<td class="num">' + U.wt(tot.net) + '</td><td class="num">' + U.rs(tot.amt, 0) + '</td><td></td></tr></tfoot></table>'
+        : '<div class="empty">Nothing recorded from this supplier yet.</div>') +
+      '</div></div>' +
+      '<div class="card"><div class="card-head"><h3>Items received from ' + U.esc(name) + '</h3>' +
+        '<span class="hint">' + live.length + ' of ' + stock.length + ' still in stock</span></div>' +
+        '<div class="tbl-wrap">' +
+        (stock.length ? '<table class="tbl"><thead><tr><th>Code</th><th>Item</th><th>Category</th>' +
+          '<th class="num">Gross</th><th class="num">Stone</th><th>Status</th></tr></thead><tbody>' +
+          stock.map(function (i) {
+            var cat = Store.catById(i.categoryId) || {};
+            return '<tr><td class="mono">' + U.esc(i.code) + '</td>' +
+              '<td>' + U.esc(i.name) + '</td>' +
+              '<td><span class="tag ' + (cat.metal || '') + '">' + U.esc(cat.name || '—') + '</span></td>' +
+              '<td class="num">' + U.wt(i.grossWt) + '</td>' +
+              '<td class="num">' + (U.num(i.stoneWt) ? U.wt(i.stoneWt) : '—') + '</td>' +
+              '<td>' + (i.status === 'sold' ? '<span class="tag bad">sold</span>' : '<span class="tag ok">in stock</span>') + '</td></tr>';
+          }).join('') + '</tbody></table>'
+        : '<div class="empty">No stock items linked to this supplier.</div>') +
+      '</div></div>';
+
+    wire(root);
+    U.$('#folBack', root).onclick = function () { openFolder = ''; App.render(); };
+    U.$('#folNew', root).onclick = function () { edit(null, name); };
+    U.$('#folCsv', root).onclick = function () {
+      var rows = [['Purchases from ' + name], [], ['No', 'Date', 'Their bill no', 'Items', 'Gross g', 'Net g', 'Amount']];
+      list.forEach(function (p) {
+        rows.push([p.no, U.dmy(p.date), p.invoiceNo || '', (p.lines || []).length,
+          U.r3(p.grossWt), U.r3(p.netWt), U.r2(p.total)]);
+      });
+      rows.push(['', '', 'TOTAL', tot.items, U.r3(tot.gross), U.r3(tot.net), U.r2(tot.amt)]);
+      U.download('purchases-' + name.replace(/[^\w]+/g, '_') + '.csv', '﻿' + U.csv(rows), 'text/csv');
+      UI.toast('CSV downloaded', 'ok');
+    };
   }
 
   /* ---------------- editor ---------------- */
 
-  function edit(id) {
+  function edit(id, presetSupplier) {
     var p = id ? Store.S.purchases.filter(function (x) { return x.id === id; })[0] : null;
     var isNew = !p;
     if (isNew) {
       p = {
-        id: U.uid('pu_'), no: '', date: U.today(), supplier: '', invoiceNo: '',
+        id: U.uid('pu_'), no: '', date: U.today(), supplier: presetSupplier || '', invoiceNo: '',
         notes: '', lines: [blank()], grossWt: 0, netWt: 0, total: 0, createdAt: U.stamp()
       };
     }
@@ -2949,7 +3524,10 @@ var Purchase = (function () {
       html:
         '<div class="grid g4">' +
           UI.field('Date', UI.input('date', draft.date, { type: 'date' })) +
-          UI.field('Supplier', UI.input('supplier', draft.supplier, { focus: true })) +
+          UI.field('Supplier', UI.input('supplier', draft.supplier, { focus: true, attr: 'list="supplierList" autocomplete="off"' }) +
+            '<datalist id="supplierList">' +
+            suppliers().map(function (s) { return '<option value="' + U.esc(s.name) + '">'; }).join('') +
+            '</datalist>', 'Everything from this name is kept in one folder') +
           UI.field('Supplier bill no.', UI.input('invoiceNo', draft.invoiceNo)) +
           UI.field('Purchase no.', UI.input('no', draft.no || (Store.S.settings.purchasePrefix || 'PUR') + U.pad(Store.peekCounter('purchase'), 4), { readonly: !isNew })) +
         '</div>' +
@@ -2984,10 +3562,39 @@ var Purchase = (function () {
   function blank() {
     var c = Store.activeCats()[0] || {};
     return {
-      name: '', categoryId: c.id, qty: 1, grossWt: '', stoneMode: 'none', stoneWt: '',
+      name: '', categoryId: c.id, qty: 1, grossWt: '',
+      stoneMode: 'none', stoneWt: '', stoneRate: '', stoneValue: '', stoneDesc: '',
+      wastage: U.num(c.wastage), huid: '',
       rate: Store.rateOn(c.id, U.today()) || '', makingRate: 0, makingMode: 'per_gram',
       otherCharge: 0, itemId: '', code: ''
     };
+  }
+
+  /** every supplier ever used, with their running totals — the "member folder" */
+  function suppliers() {
+    var map = {};
+    Store.S.purchases.forEach(function (p) {
+      var name = (p.supplier || '').trim();
+      if (!name) return;
+      var key = name.toLowerCase();
+      if (!map[key]) map[key] = { name: name, count: 0, gross: 0, net: 0, total: 0, last: '', items: 0 };
+      var m = map[key];
+      m.count++;
+      m.gross += U.num(p.grossWt);
+      m.net   += U.num(p.netWt);
+      m.total += U.num(p.total);
+      m.items += (p.lines || []).length;
+      if (!m.last || p.date > m.last) m.last = p.date;
+    });
+    return Object.keys(map).map(function (k) { return map[k]; })
+      .sort(function (a, b) { return b.total - a.total; });
+  }
+
+  function purchasesOf(name) {
+    var n = (name || '').trim().toLowerCase();
+    return Store.S.purchases.filter(function (p) {
+      return (p.supplier || '').trim().toLowerCase() === n;
+    }).sort(function (a, b) { return b.date.localeCompare(a.date); });
   }
 
   function drawLines(b, draft, isNew) {
@@ -2995,6 +3602,8 @@ var Purchase = (function () {
     box.innerHTML = draft.lines.map(function (L, i) {
       var cat = Store.catById(L.categoryId) || {};
       var c = Store.calcLine(L);
+      var stone = L.stoneMode && L.stoneMode !== 'none';
+      var wast = cat.allowWastage !== false;
       return '<div class="line" data-i="' + i + '">' +
         '<div class="line-head"><span class="n">' + (i + 1) + '</span>' +
           '<span class="nm">' + U.esc(L.code ? L.code + ' — ' : '') + U.esc(L.name || cat.name || 'New item') + '</span>' +
@@ -3006,17 +3615,25 @@ var Purchase = (function () {
             UI.select('', L.categoryId, UI.catOptions()).replace('<select id="" name=""', '<select data-k="categoryId"') + '</div>' +
           '<div class="field"><label class="f">Pieces</label><input type="number" step="1" data-k="qty" value="' + U.esc(L.qty) + '"></div>' +
           '<div class="field"><label class="f">Gross wt (g)</label><input type="number" step="any" inputmode="decimal" data-k="grossWt" value="' + U.esc(L.grossWt) + '"></div>' +
+          (wast ? '<div class="field"><label class="f">Wastage %</label><input type="number" step="any" inputmode="decimal" data-k="wastage" value="' + U.esc(L.wastage) + '"></div>' : '') +
+          '<div class="field"><label class="f">HUID</label><input data-k="huid" maxlength="12" class="mono" placeholder="blank = not on bill" value="' + U.esc(L.huid || '') + '"></div>' +
           '<div class="field"><label class="f">Stone</label>' +
             UI.select('', L.stoneMode, [{ value: 'none', label: 'No stone' }, { value: 'incl', label: 'Included' }, { value: 'excl', label: 'Excluded' }])
               .replace('<select id="" name=""', '<select data-k="stoneMode"') + '</div>' +
-          '<div class="field"><label class="f">Stone wt (g)</label><input type="number" step="any" inputmode="decimal" data-k="stoneWt" value="' + U.esc(L.stoneWt) + '"></div>' +
+          (stone ? '<div class="field"><label class="f">Stone wt (g)</label><input type="number" step="any" inputmode="decimal" data-k="stoneWt" value="' + U.esc(L.stoneWt) + '"></div>' : '') +
+          (stone ? '<div class="field"><label class="f">Stone ₹/g</label><input type="number" step="any" inputmode="decimal" data-k="stoneRate" value="' + U.esc(L.stoneRate) + '"></div>' : '') +
+          (stone ? '<div class="field"><label class="f">Stone value ₹</label><input type="number" step="any" inputmode="decimal" data-k="stoneValue" value="' + U.esc(L.stoneValue) + '" placeholder="auto"></div>' : '') +
+          (stone ? '<div class="field"><label class="f">Stone detail</label><input data-k="stoneDesc" value="' + U.esc(L.stoneDesc || '') + '"></div>' : '') +
           '<div class="field"><label class="f">Cost rate ₹/g</label><input type="number" step="any" inputmode="decimal" data-k="rate" value="' + U.esc(L.rate) + '"></div>' +
           '<div class="field"><label class="f">Making ₹/g</label><input type="number" step="any" inputmode="decimal" data-k="makingRate" value="' + U.esc(L.makingRate) + '"></div>' +
           '<div class="field"><label class="f">Other ₹</label><input type="number" step="any" inputmode="decimal" data-k="otherCharge" value="' + U.esc(L.otherCharge) + '"></div>' +
         '</div>' +
-        '<div class="line-total"><span>Net ' + U.wt3(c.netWt) + ' g &nbsp;•&nbsp; ' +
-          U.money(c.rate, 2) + ' + ' + U.money(c.makingRate, 2) + ' /g</span>' +
-          '<b>' + U.rs(c.total) + '</b></div>' +
+        '<div class="line-total"><span>' +
+          (c.wastagePct ? 'Net ' + U.wt3(c.netWt) + ' g + ' + c.wastagePct + '% = ' + U.wt3(c.chargeWt) + ' g'
+                        : 'Net ' + U.wt3(c.netWt) + ' g') +
+          ' &nbsp;•&nbsp; ' + U.money(c.rate, 2) + ' + ' + U.money(c.makingRate, 2) + ' /g' +
+          (c.stoneValue ? ' &nbsp;•&nbsp; stone ₹' + U.money(c.stoneValue) : '') +
+          '</span><b>' + U.rs(c.total) + '</b></div>' +
         '</div>';
     }).join('');
 
@@ -3037,14 +3654,25 @@ var Purchase = (function () {
     if (k === 'categoryId') {
       var c = Store.catById(L.categoryId) || {};
       L.rate = Store.rateOn(L.categoryId, draft.date) || L.rate;
+      if (c.allowWastage === false) L.wastage = 0;
       if (!L.name) L.name = c.name || '';
+      drawLines(b, draft, isNew);
+      return;
+    }
+    // stone fields appear and disappear, so the line has to be rebuilt
+    if (k === 'stoneMode') {
+      if (L.stoneMode === 'none') { L.stoneWt = ''; L.stoneRate = ''; L.stoneValue = ''; L.stoneDesc = ''; }
       drawLines(b, draft, isNew);
       return;
     }
     var c2 = Store.calcLine(L);
     var row = t.closest('.line').querySelector('.line-total');
-    row.innerHTML = '<span>Net ' + U.wt3(c2.netWt) + ' g &nbsp;•&nbsp; ' +
-      U.money(c2.rate, 2) + ' + ' + U.money(c2.makingRate, 2) + ' /g</span><b>' + U.rs(c2.total) + '</b>';
+    row.innerHTML = '<span>' +
+      (c2.wastagePct ? 'Net ' + U.wt3(c2.netWt) + ' g + ' + c2.wastagePct + '% = ' + U.wt3(c2.chargeWt) + ' g'
+                     : 'Net ' + U.wt3(c2.netWt) + ' g') +
+      ' &nbsp;•&nbsp; ' + U.money(c2.rate, 2) + ' + ' + U.money(c2.makingRate, 2) + ' /g' +
+      (c2.stoneValue ? ' &nbsp;•&nbsp; stone ₹' + U.money(c2.stoneValue) : '') +
+      '</span><b>' + U.rs(c2.total) + '</b>';
     totals(b, draft);
   }
 
@@ -3082,10 +3710,16 @@ var Purchase = (function () {
         var it = {
           id: U.uid('it_'), code: Store.nextItemCode(),
           name: L.name || cat.name || 'Item', categoryId: L.categoryId,
-          metal: cat.metal, purity: cat.purity, hsn: cat.hsn || '7113',
+          metal: cat.metal, purity: cat.purity,
+          huid: (L.huid || '').trim().toUpperCase(),
           qty: U.num(L.qty, 1) || 1,
           grossWt: U.num(L.grossWt), stoneMode: L.stoneMode || 'none', stoneWt: U.num(L.stoneWt),
-          stoneDesc: '', stonePcs: '', stoneRate: '', stoneValue: '',
+          // carry the stone PRICE onto the stock item — without this the stone
+          // was priced at zero on every bill made from purchased stock
+          stoneDesc: L.stoneDesc || '', stonePcs: '',
+          stoneRate: L.stoneRate === '' || L.stoneRate == null ? '' : U.num(L.stoneRate),
+          stoneValue: L.stoneValue === '' || L.stoneValue == null ? '' : U.num(L.stoneValue),
+          wastage: U.num(L.wastage),
           makingMode: cat.makingMode || 'per_gram', makingRate: U.num(cat.making),
           purchaseValue: c.total, purchaseRate: U.num(L.rate),
           supplier: p.supplier, location: '', image: '',
@@ -3274,12 +3908,14 @@ var Billing = (function () {
       '<div class="card card-pad" style="margin-bottom:12px">' +
         '<div class="row">' +
           '<div class="searchbar"><input id="scan" placeholder="Scan barcode or type item code / name, then Enter" autocomplete="off"></div>' +
+          '<button class="btn" id="camScan">📷 Camera</button>' +
           '<select id="addCat" style="width:auto;max-width:230px">' +
             UI.catOptions().map(function (o) { return '<option value="' + U.esc(o.value) + '">' + U.esc(o.label) + '</option>'; }).join('') +
           '</select>' +
           '<button class="btn" id="addManual">+ Add line</button>' +
         '</div>' +
-        '<div class="scan-hint">A barcode scanner works here directly — scan a tag and the item drops into the bill.</div>' +
+        '<div class="scan-hint">A hand scanner types straight into the box above. On a phone, press <b>📷 Camera</b> ' +
+          'and point it at the tag — it keeps scanning so you can add several pieces one after another.</div>' +
         '<div id="scanResults"></div>' +
       '</div>' +
 
@@ -3309,6 +3945,16 @@ var Billing = (function () {
     U.$('#addManual', root).onclick = function () {
       draft.lines.push(Store.blankLine(U.$('#addCat', root).value, draft.date));
       drawLines(root);
+    };
+    U.$('#camScan', root).onclick = function () {
+      Scan.open({
+        title: 'Scan tags into the bill',
+        continuous: true,              // keep going for the next piece
+        onCode: function (code) {
+          addByCode(code, root);
+          return true;
+        }
+      });
     };
     U.on(root, 'click', '[data-pick-item]', function (e, t) {
       addItem(Store.itemById(t.dataset.pickItem), root);
@@ -3419,19 +4065,30 @@ var Billing = (function () {
         (stone ? fld('Stone ₹/g', '<input type="number" step="any" inputmode="decimal" data-k="stoneRate" value="' + U.esc(L.stoneRate) + '">') : '') +
         (stone ? fld('Stone value ₹', '<input type="number" step="any" inputmode="decimal" data-k="stoneValue" value="' + U.esc(L.stoneValue) + '" placeholder="auto">') : '') +
         (stone ? fld('Stone detail', '<input data-k="stoneDesc" value="' + U.esc(L.stoneDesc) + '">') : '') +
+        (cat.allowWastage !== false
+          ? fld('Wastage %', '<input type="number" step="any" inputmode="decimal" data-k="wastage" value="' + U.esc(L.wastage) + '">')
+          : '') +
         fld('Other ₹', '<input type="number" step="any" inputmode="decimal" data-k="otherCharge" value="' + U.esc(L.otherCharge) + '">') +
-        fld('HSN', '<input data-k="hsn" value="' + U.esc(L.hsn || '') + '">') +
+        fld('HUID', '<input data-k="huid" maxlength="12" class="mono" placeholder="blank = not on bill" value="' + U.esc(L.huid || '') + '">') +
       '</div>' +
       (stone ? '<div style="margin-top:8px"><label class="switch"><input type="checkbox" data-k="showStone"' +
         (L.showStone !== false ? ' checked' : '') + '> <span>Show stone weight on the bill</span></label></div>' : '') +
-      '<div class="line-total">' +
-        '<span>' + U.wt3(c.netWt) + ' g × (₹' + U.money(c.rate, 2) + ' + ₹' +
-          (c.makingMode === 'per_gram' ? U.money(c.makingRate, 2) : U.money(c.chargeWt ? c.making / c.chargeWt : 0, 2)) + ')' +
-          (c.stoneValue ? ' + stone ₹' + U.money(c.stoneValue) : '') +
-          (c.other ? ' + ₹' + U.money(c.other) : '') +
-        '</span>' +
-        '<b>' + U.rs(c.total) + '</b>' +
-      '</div></div>';
+      '<div class="line-total">' + lineSummary(c) + '</div></div>';
+  }
+
+  /** the one-line working shown under every bill line, e.g.
+   *  "2 g + 10% = 2.2 g × (₹14,350.00 + ₹100.00)   ₹31,790.00" */
+  function lineSummary(c) {
+    var wt = c.wastagePct
+      ? U.wt3(c.netWt) + ' g + ' + c.wastagePct + '% = ' + U.wt3(c.chargeWt) + ' g'
+      : U.wt3(c.netWt) + ' g';
+    var mk = c.makingMode === 'per_gram'
+      ? U.money(c.makingRate, 2)
+      : U.money(c.chargeWt ? c.making / c.chargeWt : 0, 2);
+    return '<span>' + wt + ' × (₹' + U.money(c.rate, 2) + ' + ₹' + mk + ')' +
+      (c.stoneValue ? ' + stone ₹' + U.money(c.stoneValue) : '') +
+      (c.other ? ' + ₹' + U.money(c.other) : '') +
+      '</span><b>' + U.rs(c.total) + '</b>';
   }
 
   function fld(label, inner) {
@@ -3451,10 +4108,11 @@ var Billing = (function () {
     // structural changes need the whole line redrawn
     if (k === 'categoryId') {
       var c = Store.catById(L.categoryId) || {};
-      L.metal = c.metal; L.purity = c.purity; L.hsn = c.hsn || L.hsn;
+      L.metal = c.metal; L.purity = c.purity;
       L.rate = Store.rateOn(L.categoryId, draft.date) || L.rate;
       L.makingRate = U.num(c.making);
       L.makingMode = c.makingMode || 'per_gram';
+      if (c.allowWastage === false) L.wastage = 0;         // 24K carries no wastage
       drawLines(root); return;
     }
     if (k === 'stoneMode') {
@@ -3464,13 +4122,7 @@ var Billing = (function () {
       drawLines(root); return;
     }
 
-    var cc = Store.calcLine(L);
-    wrap.querySelector('.line-total').innerHTML =
-      '<span>' + U.wt3(cc.netWt) + ' g × (₹' + U.money(cc.rate, 2) + ' + ₹' +
-      (cc.makingMode === 'per_gram' ? U.money(cc.makingRate, 2) : U.money(cc.chargeWt ? cc.making / cc.chargeWt : 0, 2)) + ')' +
-      (cc.stoneValue ? ' + stone ₹' + U.money(cc.stoneValue) : '') +
-      (cc.other ? ' + ₹' + U.money(cc.other) : '') +
-      '</span><b>' + U.rs(cc.total) + '</b>';
+    wrap.querySelector('.line-total').innerHTML = lineSummary(Store.calcLine(L));
     totals(root);
   }
 
@@ -3959,7 +4611,8 @@ var Orders = (function () {
           var c = Store.catById(L.categoryId) || {};
           return {
             itemId: '', code: '', name: L.name || c.name || 'Item', categoryId: L.categoryId,
-            metal: c.metal, purity: c.purity, hsn: c.hsn || '7113',
+            metal: c.metal, purity: c.purity, huid: '',
+            wastage: U.num(L.wastage),
             qty: L.qty || 1, grossWt: L.grossWt,
             stoneMode: L.stoneMode || 'none', stoneWt: L.stoneWt, stoneDesc: L.stoneDesc,
             stoneRate: L.stoneRate, stoneValue: L.stoneValue,
@@ -4389,26 +5042,38 @@ var Settings = (function () {
           '<button class="btn sm primary" id="catAdd">+ Add category</button></div>' +
         '<div class="tbl-wrap"><table class="tbl"><thead><tr>' +
           '<th>Name</th><th>Metal</th><th>Purity</th><th>Tag short</th>' +
-          '<th>Making</th><th>Type</th><th>HSN</th><th>Today\'s rate</th><th>Active</th><th></th>' +
+          '<th>% of 24K</th><th>Wastage %</th><th>Making</th><th>Type</th>' +
+          '<th>Today\'s rate</th><th>Active</th><th></th>' +
         '</tr></thead><tbody>' +
         cats.map(function (c) {
+          var isGold = c.metal === 'gold';
+          var isBase = !!c.base24k;
           return '<tr data-cat="' + U.esc(c.id) + '">' +
             '<td><input data-k="name" value="' + U.esc(c.name) + '" style="min-width:150px"></td>' +
             '<td>' + UI.select('', c.metal, [{ value: 'gold', label: 'Gold' }, { value: 'silver', label: 'Silver' }])
               .replace('<select id="" name=""', '<select data-k="metal"') + '</td>' +
             '<td><input data-k="purity" value="' + U.esc(c.purity) + '" style="width:70px"></td>' +
             '<td><input data-k="short" value="' + U.esc(c.short || '') + '" style="width:70px"></td>' +
+            '<td>' + (isGold
+              ? '<input type="number" step="any" data-k="pctOf24k" value="' + U.num(c.pctOf24k) + '" style="width:80px"' +
+                (isBase ? ' readonly title="this is the rate you type in"' : '') + '>'
+              : '<span class="hint">—</span>') + '</td>' +
+            '<td>' + (c.allowWastage === false
+              ? '<span class="tag">no wastage</span>'
+              : '<input type="number" step="any" data-k="wastage" value="' + U.num(c.wastage) + '" style="width:80px">') + '</td>' +
             '<td><input type="number" step="any" data-k="making" value="' + U.num(c.making) + '" style="width:90px"></td>' +
             '<td>' + UI.select('', c.makingMode || 'per_gram', [
               { value: 'per_gram', label: '₹/g' }, { value: 'percent', label: '%' }, { value: 'fixed', label: 'Fixed' }
             ]).replace('<select id="" name=""', '<select data-k="makingMode"') + '</td>' +
-            '<td><input data-k="hsn" value="' + U.esc(c.hsn || '') + '" style="width:70px"></td>' +
             '<td class="num">' + (Store.rateOn(c.id, U.today()) ? U.money(Store.rateOn(c.id, U.today()), 2) : '<span class="tag bad">not set</span>') + '</td>' +
             '<td><input type="checkbox" data-k="active"' + (c.active !== false ? ' checked' : '') + '></td>' +
             '<td class="num"><button class="btn sm danger" data-delcat="' + U.esc(c.id) + '">✕</button></td>' +
             '</tr>';
         }).join('') + '</tbody></table></div>' +
-        '<div class="card-pad hint">Changes here save as you type. A category that has stock or bills against it cannot be deleted — switch it off instead.</div>' +
+        '<div class="card-pad hint">Changes here save as you type. <b>% of 24K</b> is what the Rates screen uses when ' +
+          'you enter the 24K rate — 22K is 92%, i.e. 8% less than 24K. <b>Wastage %</b> is the default for new items in ' +
+          'that category and can be changed on any single line. A category that has stock or bills against it cannot be ' +
+          'deleted — switch it off instead.</div>' +
       '</div>';
 
     var upd = function (e, t) {
@@ -4480,9 +5145,16 @@ var Settings = (function () {
           UI.field('IGST %', UI.numInput('igst', s.igst)) +
         '</div>' +
         '<div class="grid g3" style="margin-top:9px">' +
-          UI.field('HSN — gold', UI.input('defaultHsnGold', s.defaultHsnGold)) +
-          UI.field('HSN — silver', UI.input('defaultHsnSilver', s.defaultHsnSilver)) +
+          UI.field('HSN for the tax summary', UI.input('shopHsn', s.shopHsn),
+            'Items now carry a HUID instead. Leave blank to drop the tax-summary block.') +
           UI.field('GST note on bill', UI.input('gstNote', s.gstNote)) +
+          '<div class="field"><label class="f">Making charge is calculated on</label>' +
+            UI.select('makingOnNetWeight', s.makingOnNetWeight ? '1' : '', [
+              { value: '', label: 'Weight after wastage (2.2 g)' },
+              { value: '1', label: 'Original net weight (2 g)' }
+            ]) +
+            '<div class="hint">2 g + 10% wastage, rate 14,350, making 100/g → ' +
+              (s.makingOnNetWeight ? '<b>₹31,770</b>' : '<b>₹31,790</b>') + '</div></div>' +
         '</div>' +
       '</div>' +
       '<div class="card card-pad">' +
@@ -4606,6 +5278,8 @@ var Settings = (function () {
       if (k.charAt(0) === '_') return;
       if (s[k] !== undefined || ['shopName', 'tagline'].indexOf(k) >= 0) s[k] = f[k];
     });
+    // this one comes back from a <select> as '' or '1'
+    if (f.makingOnNetWeight !== undefined) s.makingOnNetWeight = (f.makingOnNetWeight === '1' || f.makingOnNetWeight === true);
     // counters (shown only on the Shop tab)
     [['_cBill', 'bill'], ['_cOrder', 'order'], ['_cItem', 'item'], ['_cPurchase', 'purchase']].forEach(function (p) {
       if (f[p[0]] === '' || f[p[0]] == null) return;

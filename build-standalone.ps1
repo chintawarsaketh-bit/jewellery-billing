@@ -1,4 +1,4 @@
-# Builds JewelleryBilling-Standalone.html — the whole app inlined into a
+﻿# Builds JewelleryBilling-Standalone.html - the whole app inlined into a
 # single file you can copy anywhere and open by double-clicking.
 # Run:  powershell -ExecutionPolicy Bypass -File build-standalone.ps1
 
@@ -9,7 +9,7 @@ $out  = Join-Path $root 'JewelleryBilling-Standalone.html'
 $cssFiles = @('css/app.css','css/print.css')
 $jsFiles  = @(
   'js/lib/code128.js',
-  'js/core/util.js','js/core/db.js','js/core/store.js','js/core/ui.js','js/core/print.js',
+  'js/core/util.js','js/core/db.js','js/core/store.js','js/core/ui.js','js/core/scan.js','js/core/print.js',
   'js/views/dashboard.js','js/views/rates.js','js/views/inventory.js','js/views/purchase.js',
   'js/views/billing.js','js/views/orders.js','js/views/reports.js','js/views/settings.js',
   'js/app.js'
@@ -38,3 +38,4 @@ $html = $html.Replace('</body>', "<script>`r`n" + $js + "`r`n</script>`r`n</body
 [System.IO.File]::WriteAllText($out, $html, (New-Object System.Text.UTF8Encoding $true))
 Write-Host "Built: $out"
 Write-Host ("Size : {0:N0} KB" -f ((Get-Item $out).Length / 1KB))
+

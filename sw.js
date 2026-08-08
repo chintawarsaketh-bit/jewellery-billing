@@ -1,10 +1,10 @@
-/* Offline cache. Bump CACHE when any file below changes. */
-var CACHE = 'jewel-v1';
+﻿/* Offline cache. Bump CACHE when any file below changes. */
+var CACHE = 'jewel-v2';
 var FILES = [
   './', './index.html',
   './css/app.css', './css/print.css',
   './js/lib/code128.js',
-  './js/core/util.js', './js/core/db.js', './js/core/store.js', './js/core/ui.js', './js/core/print.js',
+  './js/core/util.js', './js/core/db.js', './js/core/store.js', './js/core/ui.js', './js/core/scan.js', './js/core/print.js',
   './js/views/dashboard.js', './js/views/rates.js', './js/views/inventory.js', './js/views/purchase.js',
   './js/views/billing.js', './js/views/orders.js', './js/views/reports.js', './js/views/settings.js',
   './js/app.js', './manifest.webmanifest'
@@ -39,3 +39,4 @@ self.addEventListener('fetch', function (e) {
     })
   );
 });
+

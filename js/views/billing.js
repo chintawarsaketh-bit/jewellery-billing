@@ -134,12 +134,14 @@ var Billing = (function () {
       '<div class="card card-pad" style="margin-bottom:12px">' +
         '<div class="row">' +
           '<div class="searchbar"><input id="scan" placeholder="Scan barcode or type item code / name, then Enter" autocomplete="off"></div>' +
+          '<button class="btn" id="camScan">📷 Camera</button>' +
           '<select id="addCat" style="width:auto;max-width:230px">' +
             UI.catOptions().map(function (o) { return '<option value="' + U.esc(o.value) + '">' + U.esc(o.label) + '</option>'; }).join('') +
           '</select>' +
           '<button class="btn" id="addManual">+ Add line</button>' +
         '</div>' +
-        '<div class="scan-hint">A barcode scanner works here directly — scan a tag and the item drops into the bill.</div>' +
+        '<div class="scan-hint">A hand scanner types straight into the box above. On a phone, press <b>📷 Camera</b> ' +
+          'and point it at the tag — it keeps scanning so you can add several pieces one after another.</div>' +
         '<div id="scanResults"></div>' +
       '</div>' +
 
@@ -169,6 +171,16 @@ var Billing = (function () {
     U.$('#addManual', root).onclick = function () {
       draft.lines.push(Store.blankLine(U.$('#addCat', root).value, draft.date));
       drawLines(root);
+    };
+    U.$('#camScan', root).onclick = function () {
+      Scan.open({
+        title: 'Scan tags into the bill',
+        continuous: true,              // keep going for the next piece
+        onCode: function (code) {
+          addByCode(code, root);
+          return true;
+        }
+      });
     };
     U.on(root, 'click', '[data-pick-item]', function (e, t) {
       addItem(Store.itemById(t.dataset.pickItem), root);
@@ -279,19 +291,30 @@ var Billing = (function () {
         (stone ? fld('Stone ₹/g', '<input type="number" step="any" inputmode="decimal" data-k="stoneRate" value="' + U.esc(L.stoneRate) + '">') : '') +
         (stone ? fld('Stone value ₹', '<input type="number" step="any" inputmode="decimal" data-k="stoneValue" value="' + U.esc(L.stoneValue) + '" placeholder="auto">') : '') +
         (stone ? fld('Stone detail', '<input data-k="stoneDesc" value="' + U.esc(L.stoneDesc) + '">') : '') +
+        (cat.allowWastage !== false
+          ? fld('Wastage %', '<input type="number" step="any" inputmode="decimal" data-k="wastage" value="' + U.esc(L.wastage) + '">')
+          : '') +
         fld('Other ₹', '<input type="number" step="any" inputmode="decimal" data-k="otherCharge" value="' + U.esc(L.otherCharge) + '">') +
-        fld('HSN', '<input data-k="hsn" value="' + U.esc(L.hsn || '') + '">') +
+        fld('HUID', '<input data-k="huid" maxlength="12" class="mono" placeholder="blank = not on bill" value="' + U.esc(L.huid || '') + '">') +
       '</div>' +
       (stone ? '<div style="margin-top:8px"><label class="switch"><input type="checkbox" data-k="showStone"' +
         (L.showStone !== false ? ' checked' : '') + '> <span>Show stone weight on the bill</span></label></div>' : '') +
-      '<div class="line-total">' +
-        '<span>' + U.wt3(c.netWt) + ' g × (₹' + U.money(c.rate, 2) + ' + ₹' +
-          (c.makingMode === 'per_gram' ? U.money(c.makingRate, 2) : U.money(c.chargeWt ? c.making / c.chargeWt : 0, 2)) + ')' +
-          (c.stoneValue ? ' + stone ₹' + U.money(c.stoneValue) : '') +
-          (c.other ? ' + ₹' + U.money(c.other) : '') +
-        '</span>' +
-        '<b>' + U.rs(c.total) + '</b>' +
-      '</div></div>';
+      '<div class="line-total">' + lineSummary(c) + '</div></div>';
+  }
+
+  /** the one-line working shown under every bill line, e.g.
+   *  "2 g + 10% = 2.2 g × (₹14,350.00 + ₹100.00)   ₹31,790.00" */
+  function lineSummary(c) {
+    var wt = c.wastagePct
+      ? U.wt3(c.netWt) + ' g + ' + c.wastagePct + '% = ' + U.wt3(c.chargeWt) + ' g'
+      : U.wt3(c.netWt) + ' g';
+    var mk = c.makingMode === 'per_gram'
+      ? U.money(c.makingRate, 2)
+      : U.money(c.chargeWt ? c.making / c.chargeWt : 0, 2);
+    return '<span>' + wt + ' × (₹' + U.money(c.rate, 2) + ' + ₹' + mk + ')' +
+      (c.stoneValue ? ' + stone ₹' + U.money(c.stoneValue) : '') +
+      (c.other ? ' + ₹' + U.money(c.other) : '') +
+      '</span><b>' + U.rs(c.total) + '</b>';
   }
 
   function fld(label, inner) {
@@ -311,10 +334,11 @@ var Billing = (function () {
     // structural changes need the whole line redrawn
     if (k === 'categoryId') {
       var c = Store.catById(L.categoryId) || {};
-      L.metal = c.metal; L.purity = c.purity; L.hsn = c.hsn || L.hsn;
+      L.metal = c.metal; L.purity = c.purity;
       L.rate = Store.rateOn(L.categoryId, draft.date) || L.rate;
       L.makingRate = U.num(c.making);
       L.makingMode = c.makingMode || 'per_gram';
+      if (c.allowWastage === false) L.wastage = 0;         // 24K carries no wastage
       drawLines(root); return;
     }
     if (k === 'stoneMode') {
@@ -324,13 +348,7 @@ var Billing = (function () {
       drawLines(root); return;
     }
 
-    var cc = Store.calcLine(L);
-    wrap.querySelector('.line-total').innerHTML =
-      '<span>' + U.wt3(cc.netWt) + ' g × (₹' + U.money(cc.rate, 2) + ' + ₹' +
-      (cc.makingMode === 'per_gram' ? U.money(cc.makingRate, 2) : U.money(cc.chargeWt ? cc.making / cc.chargeWt : 0, 2)) + ')' +
-      (cc.stoneValue ? ' + stone ₹' + U.money(cc.stoneValue) : '') +
-      (cc.other ? ' + ₹' + U.money(cc.other) : '') +
-      '</span><b>' + U.rs(cc.total) + '</b>';
+    wrap.querySelector('.line-total').innerHTML = lineSummary(Store.calcLine(L));
     totals(root);
   }
 
