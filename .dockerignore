@@ -1,0 +1,9 @@
+.git
+.gitignore
+.claude
+Dockerfile
+.dockerignore
+*.ps1
+*.bat
+*.md
+JewelleryBilling-Standalone.html

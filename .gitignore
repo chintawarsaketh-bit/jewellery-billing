@@ -1,0 +1,11 @@
+# Claude Code workspace
+.claude/
+
+# OS junk
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# your own backups - never push shop data to a public repo
+jewellery-backup-*.json
+*.local.json

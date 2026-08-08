@@ -1,0 +1,127 @@
+/* ============================================================
+   Print layouts — A4 invoice, 80mm thermal slip,
+   label-roll tags, A4 tag sheet
+   ============================================================ */
+.print-area{display:none}
+
+@media print{
+  html,body{background:#fff !important;margin:0 !important;padding:0 !important}
+  body>*{display:none !important}
+  body>#printArea{display:block !important}
+  .print-area{display:block;color:#000;font-family:"Segoe UI",Arial,sans-serif}
+  .pagebreak{break-after:page;page-break-after:always}
+  .pagebreak:last-child{break-after:auto;page-break-after:auto}
+}
+
+/* page size is switched by a body class set just before printing */
+@page{margin:0}
+body.pp-a4    { }
+@media print{
+  body.pp-a4     #printArea{padding:10mm 9mm}
+  body.pp-thermal #printArea{padding:2mm}
+  body.pp-tagsheet #printArea{padding:8mm 6mm}
+  body.pp-taglabel #printArea{padding:0}
+}
+@page a4{size:A4 portrait}
+body.pp-a4{}
+/* Firefox/Chrome honour a single @page rule; we swap it via JS <style id="pageRule"> */
+
+/* ---------------- shared print atoms ---------------- */
+.print-area .p-muted{color:#555}
+.print-area .p-right{text-align:right}
+.print-area .p-center{text-align:center}
+.print-area .p-bold{font-weight:700}
+.print-area table{border-collapse:collapse;width:100%}
+
+/* ---------------- A4 / A5 TAX INVOICE ---------------- */
+.inv{font-size:11pt;color:#000}
+.inv .inv-top{display:flex;gap:10px;align-items:flex-start;border-bottom:2px solid #000;padding-bottom:8px}
+.inv .inv-logo{width:64px;height:64px;object-fit:contain;flex:0 0 64px}
+.inv .inv-shop{flex:1;min-width:0}
+.inv .inv-shop h1{font-size:19pt;margin:0 0 2px;letter-spacing:.3px}
+.inv .inv-shop div{font-size:9pt;line-height:1.35}
+.inv .inv-title{
+  text-align:center;font-size:11pt;font-weight:700;letter-spacing:2px;
+  margin:6px 0;text-transform:uppercase;
+}
+.inv .inv-meta{display:flex;gap:10px;font-size:9.5pt;border:1px solid #000;margin-bottom:6px}
+.inv .inv-meta>div{flex:1;padding:6px 8px}
+.inv .inv-meta>div+div{border-left:1px solid #000}
+.inv .inv-meta b{display:block;font-size:8pt;text-transform:uppercase;color:#333;letter-spacing:.5px}
+.inv table.items{font-size:9.5pt;border:1px solid #000}
+.inv table.items th,.inv table.items td{border:1px solid #000;padding:4px 5px;vertical-align:top}
+.inv table.items th{background:#eee;font-size:8pt;text-transform:uppercase;letter-spacing:.3px}
+.inv table.items td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.inv table.items td.c{text-align:center}
+.inv .it-img{width:38px;height:38px;object-fit:cover;border:1px solid #999;display:block}
+.inv .it-sub{font-size:8pt;color:#444;margin-top:1px}
+.inv .inv-bottom{display:flex;gap:10px;margin-top:6px;align-items:flex-start}
+.inv .inv-left{flex:1;min-width:0;font-size:8.5pt}
+.inv .inv-tot{width:74mm;flex:0 0 74mm;font-size:10pt;border:1px solid #000}
+.inv .inv-tot div.r{display:flex;justify-content:space-between;padding:3px 7px;border-bottom:1px solid #ddd}
+.inv .inv-tot div.r span{color:#333}
+.inv .inv-tot div.r b{font-variant-numeric:tabular-nums}
+.inv .inv-tot div.g{
+  display:flex;justify-content:space-between;padding:6px 7px;background:#eee;
+  border-top:1.5px solid #000;font-size:12.5pt;font-weight:700;
+}
+.inv .words{border:1px solid #000;padding:4px 7px;font-size:9pt;margin-top:5px}
+.inv .terms{white-space:pre-wrap;font-size:8.5pt;line-height:1.4;border:1px solid #999;padding:5px 7px;margin-top:5px}
+.inv .sign{display:flex;justify-content:space-between;margin-top:16px;font-size:9pt}
+.inv .sign div{text-align:center;border-top:1px solid #000;padding-top:3px;width:52mm}
+.inv .hsn{margin-top:5px;font-size:8.5pt}
+.inv .hsn th,.inv .hsn td{border:1px solid #666;padding:3px 5px}
+
+/* ---------------- 80mm THERMAL SLIP ---------------- */
+.slip{width:72mm;font-family:"Segoe UI",Arial,sans-serif;font-size:8.5pt;color:#000;line-height:1.32}
+.slip .s-logo{display:block;margin:0 auto 3px;max-width:34mm;max-height:16mm;object-fit:contain;filter:grayscale(1) contrast(1.4)}
+.slip h1{font-size:12pt;text-align:center;margin:0}
+.slip .s-sub{text-align:center;font-size:7.5pt;line-height:1.3}
+.slip .hr{border-top:1px dashed #000;margin:4px 0}
+.slip .s-row{display:flex;justify-content:space-between;gap:6px;font-size:8pt}
+.slip table{font-size:8pt;width:100%}
+.slip table th{text-align:left;border-bottom:1px solid #000;font-size:7.5pt;padding:2px 0}
+.slip table td{padding:2px 0;vertical-align:top}
+.slip table td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.slip .s-item{font-weight:700}
+.slip .s-dim{font-size:7.5pt;color:#222}
+.slip .s-grand{display:flex;justify-content:space-between;font-size:12pt;font-weight:700;margin-top:3px}
+.slip .s-foot{text-align:center;font-size:7.5pt;margin-top:5px;white-space:pre-wrap}
+.slip .s-img{width:14mm;height:14mm;object-fit:cover;filter:grayscale(1) contrast(1.3)}
+
+/* ---------------- JEWELLERY TAGS ---------------- */
+/* Butterfly / dumbbell tag: two printable wings joined by a neck that
+   wraps around the ornament. Left wing = barcode, right wing = details. */
+.tagsheet{display:flex;flex-wrap:wrap;gap:3mm}
+.tag-lbl{
+  width:76mm;height:13mm;border:1px dashed #bbb;display:flex;align-items:center;
+  box-sizing:border-box;padding:0.5mm 1mm;background:#fff;color:#000;overflow:hidden;
+}
+.tag-lbl .wing{width:31mm;flex:0 0 31mm;height:100%;overflow:hidden;font-size:5.2pt;line-height:1.15}
+.tag-lbl .neck{flex:1;border-left:1px dotted #ccc;border-right:1px dotted #ccc;height:100%}
+.tag-lbl .bc svg{width:30mm;height:8mm;display:block}
+.tag-lbl .bc .code{font-family:Consolas,monospace;font-size:5pt;text-align:center;letter-spacing:.4px}
+.tag-lbl .dt{display:flex;gap:1mm;height:100%;align-items:center}
+.tag-lbl .dt img{width:9mm;height:9mm;object-fit:cover;border:.2mm solid #999;flex:0 0 9mm}
+.tag-lbl .dt .txt{min-width:0;flex:1}
+.tag-lbl .dt .txt .t1{font-weight:700;font-size:5.6pt;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag-lbl .dt .txt .t2{font-size:5pt;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tag-lbl .dt .txt .t3{font-size:5pt;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* larger "card" tag for A4 sheets — easier to cut & read */
+.tag-card{
+  width:45mm;height:26mm;border:1px dashed #bbb;box-sizing:border-box;padding:1.2mm 1.5mm;
+  background:#fff;color:#000;overflow:hidden;display:flex;flex-direction:column;gap:.6mm;
+}
+.tag-card .tc-top{display:flex;gap:1.2mm;align-items:flex-start}
+.tag-card .tc-top img{width:10mm;height:10mm;object-fit:cover;border:.2mm solid #999;flex:0 0 10mm}
+.tag-card .tc-nm{font-weight:700;font-size:6.4pt;line-height:1.15;flex:1;min-width:0;overflow:hidden}
+.tag-card .tc-sh{font-size:5pt;color:#444;letter-spacing:.2px}
+.tag-card .tc-w{font-size:6pt;font-variant-numeric:tabular-nums;line-height:1.25}
+.tag-card .tc-bc svg{width:100%;height:7mm;display:block}
+.tag-card .tc-bc .code{font-family:Consolas,monospace;font-size:5.4pt;text-align:center;letter-spacing:.5px}
+
+@media print{
+  .tag-lbl,.tag-card{border-color:transparent}
+  body.pp-tags-cut .tag-lbl,body.pp-tags-cut .tag-card{border-color:#bbb}
+}

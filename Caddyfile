@@ -1,0 +1,31 @@
+# Caddy config used when the app is deployed as a container (Railway, Render,
+# Fly, or any Docker host). Railway injects the port to listen on as $PORT.
+{
+	admin off
+	persist_config off
+	auto_https off
+}
+
+:{$PORT:8080} {
+	root * /srv
+	encode gzip zstd
+	file_server
+
+	# single-page app: unknown paths fall back to the shell
+	try_files {path} {path}/ /index.html
+
+	# never cache the shell or the service worker, otherwise an update
+	# to the app can sit stale on a shop phone for days
+	@nocache path /index.html / /sw.js /manifest.webmanifest
+	header @nocache Cache-Control "no-cache, must-revalidate"
+
+	# the css/js are re-fetched by the service worker anyway
+	@assets path /css/* /js/*
+	header @assets Cache-Control "public, max-age=300"
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+}
