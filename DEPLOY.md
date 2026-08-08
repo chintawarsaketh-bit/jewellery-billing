@@ -22,63 +22,63 @@ server, everything happens inside the browser — so Pages does the same job for
 
 # PATH A — GitHub Pages (free, recommended)
 
-## Step 1 — Log in to GitHub, once
+**No typing. Two files to double-click.**
 
-Open a **new** PowerShell or Terminal window and run:
+## Open the folder
 
-```bash
-"C:\Program Files\GitHub CLI\gh.exe" auth login
+Press `Windows key + E` to open File Explorer, then go to:
+
+```
+This PC  →  Downloads  →  WEBSITE
 ```
 
-Answer the questions with the arrow keys and Enter:
+Inside you will see two files with numbers at the front. Do them in order.
 
-| Question | Answer |
-|---|---|
-| What account do you want to log into? | **GitHub.com** |
-| What is your preferred protocol? | **HTTPS** |
-| Authenticate Git with your GitHub credentials? | **Yes** |
-| How would you like to authenticate? | **Login with a web browser** |
+## Step 1 — double-click `1-LOGIN-TO-GITHUB.bat`
 
-It shows a one-time code like `A1B2-C3D4`. Copy it, press Enter, your browser
-opens, paste the code, press **Authorize**. Come back to the window — it will
-say *Logged in as ...*
+A blue window opens and explains what will happen. Press any key to start.
+
+1. The window shows a code like `A1B2-C3D4` — **write it down or copy it**
+2. Your web browser opens by itself
+3. Type or paste the code into the browser
+4. Click the green **Authorize** button
+5. Go back to the blue window — it will say **DONE. You are logged in.**
 
 You only ever do this once on this PC.
 
-## Step 2 — Create the repository and push
+> If Windows shows a blue "Windows protected your PC" box, click
+> **More info** → **Run anyway**. That box appears for any file downloaded or
+> newly created; the file is a plain text script you can open in Notepad.
 
-```bash
-cd "C:\Users\Saketh chintawar\Downloads\WEBSITE"
-"C:\Program Files\GitHub CLI\gh.exe" repo create jewellery-billing --public --source=. --remote=origin --push
-```
+## Step 2 — double-click `2-PUBLISH-ONLINE.bat`
 
-The repository must be **public** — free GitHub accounts can only publish Pages
-from a public repository. That is fine: it publishes the program, never your
-shop data. Bills, stock and customer details live only in the browser on your
-own devices and are never uploaded. Your backup files are excluded by
-`.gitignore` so they can never be pushed by accident.
+A green window opens and does everything by itself:
 
-## Step 3 — Switch Pages on
+- uploads the code to your GitHub account
+- switches on the free web hosting
+- waits for it to go live (1–2 minutes, you will see dots appear)
+- prints your web address, copies it to the clipboard, and opens it
 
-```bash
-"C:\Program Files\GitHub CLI\gh.exe" api --method POST /repos/:owner/jewellery-billing/pages -f "source[branch]=main" -f "source[path]=/"
-```
-
-Or with the mouse instead: open the repository on github.com →
-**Settings** → **Pages** → under *Build and deployment* set
-**Source: Deploy from a branch**, **Branch: main**, **Folder: / (root)** →
-**Save**.
-
-## Step 4 — Wait two minutes, then open it
-
-Your address will be:
+When it finishes you will see:
 
 ```
-https://<your-github-username>.github.io/jewellery-billing/
+   IT IS LIVE
+   Your web address:
+   https://<your-username>.github.io/jewellery-billing/
 ```
 
-Check progress on the repository's **Actions** tab — when the tick turns
-green it is live.
+The address is already copied — you can paste it straight into WhatsApp and
+send it to your own phone.
+
+## What actually gets published
+
+The repository is **public**, because free GitHub accounts can only publish
+Pages from a public repository.
+
+That publishes **the program only — never your shop data.** Bills, stock,
+customers and rates live inside the browser on your own devices and are never
+uploaded anywhere. Your backup files are blocked by `.gitignore` so they can
+never be pushed by accident.
 
 ---
 
